@@ -1,11 +1,21 @@
-fastapi==0.115.0
-uvicorn[standard]==0.30.6
-python-multipart==0.0.12
-google-genai==1.0.0
-supabase==2.5.3
-pydantic==2.9.2
-python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
-python-dotenv==1.0.1
-httpx==0.27.2
-Pillow==11.0.0
+# Mindrion backend.
+#
+# Deliberately small. We talk to Supabase over PostgREST with httpx rather than
+# the blocking `supabase` SDK (which would park FastAPI's event loop on every
+# database call), and to Gemma 4 over Ollama's / Google AI's HTTP APIs directly.
+# That keeps the dependency surface tiny and the runtime swappable.
+#
+# Ranges rather than hard pins: this project has to install cleanly on whatever
+# Python the GPU machine happens to have.
+
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic[email]>=2.9,<3.0
+python-multipart>=0.0.12
+python-dotenv>=1.0
+httpx>=0.27,<1.0
+python-jose[cryptography]>=3.3,<4.0
+
+# Dev / test
+pytest>=8.0
+pytest-asyncio>=0.24

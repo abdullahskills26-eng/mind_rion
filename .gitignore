@@ -43,3 +43,14 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Backend
+backend/.venv/
+backend/.env
+backend/__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Gemma
+gemma/.Modelfile.resolved

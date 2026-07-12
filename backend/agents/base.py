@@ -1,0 +1,90 @@
+"""
+The agent contract.
+
+Every agent runs the same two-track pattern:
+
+    1. Ask Gemma 4. If it answers with usable JSON, use it.
+    2. If the model is missing, cold, slow or incoherent, fall back to a
+       deterministic path.
+
+The fallback is not a canned response. It computes from the same student rows
+the model would have been given -- the question bank filtered by measured weak
+concepts, the time-allocation algorithm, the forgetting curve. That is why the
+product works end to end with no model installed, and why turning Gemma on
+upgrades the *reasoning* rather than switching the features on.
+
+Every result carries `generated_by` so the UI can always be honest about which
+track produced it.
+"""
+
+from __future__ import annotations
+
+import logging
+from abc import ABC, abstractmethod
+from typing import Any, Optional
+
+from core.config import settings
+from llm.base import LLMProvider, LLMUnavailable
+from llm.registry import get_llm
+
+logger = logging.getLogger(__name__)
+
+
+class Agent(ABC):
+    """One specialist. Named, so the UI can show which agent spoke."""
+
+    name: str = "agent"
+    system_prompt: str = ""
+
+    def __init__(self, provider: Optional[LLMProvider] = None) -> None:
+        self._provider = provider
+
+    @property
+    def llm(self) -> LLMProvider:
+        return self._provider or get_llm()
+
+    @property
+    def model_tag(self) -> str:
+        provider = self.llm
+        if provider.name == "heuristic":
+            return "engine"
+        return f"{provider.name}:{provider.model_id}"
+
+    async def _ask_json(
+        self,
+        prompt: str,
+        *,
+        images: list[str] | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> Optional[dict[str, Any]]:
+        """Ask the model for JSON. Returns None when the deterministic path should run."""
+        try:
+            result = await self.llm.complete_json(
+                prompt,
+                system=self.system_prompt,
+                images=images,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        except LLMUnavailable as exc:
+            if not settings.llm_fallback_to_heuristic:
+                raise
+            logger.info(
+                "[%s] model unavailable (%s); using the deterministic engine",
+                self.name,
+                exc,
+            )
+            return None
+
+        if not isinstance(result, dict):
+            logger.warning("[%s] model returned %s, not an object", self.name, type(result).__name__)
+            return None
+        return result
+
+
+class GenerativeAgent(Agent, ABC):
+    """An agent that produces an artefact, with a computed fallback."""
+
+    @abstractmethod
+    async def run(self, **kwargs: Any) -> dict[str, Any]: ...
