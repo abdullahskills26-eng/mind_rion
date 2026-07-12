@@ -68,17 +68,55 @@ begin
 end$$;
 
 -- ---------------------------------------------------------------------------
--- 3. Drop v1's policies on user_profiles.
+-- 3. Drop EVERY v1 policy -- on user_profiles and on the renamed legacy tables.
 --
---    One of them -- "Teachers can view all students" -- SELECTed from
---    user_profiles inside a policy ON user_profiles. Postgres evaluates that
---    recursively and it fails at runtime with
---        infinite recursion detected in policy for relation "user_profiles"
---    0005 replaces it with a SECURITY DEFINER helper that breaks the cycle.
+--    Two separate reasons, both of which will stop the migration dead if this
+--    step is skipped:
+--
+--    (a) "Teachers can view all students" SELECTed from user_profiles inside a
+--        policy ON user_profiles. Postgres evaluates that recursively and it
+--        fails at runtime with
+--            infinite recursion detected in policy for relation "user_profiles"
+--        0005 replaces it with a SECURITY DEFINER helper that breaks the cycle.
+--
+--    (b) The legacy tables carry policies like "Teachers can view all quiz
+--        results", whose USING clause reads user_profiles.role. Postgres refuses
+--        to change the type of a column that a policy depends on:
+--            cannot alter type of a column used in a policy definition
+--        Renaming quiz_results to legacy_quiz_results carries its policies along
+--        with it, so those policies still pin the column. They must go before
+--        step 4 can convert `role` to the enum.
+--
+--    These policies are being dropped, not preserved, because the tables they
+--    guard are now inert legacy copies that nothing reads. RLS is re-established
+--    from scratch, correctly, in 0005.
 -- ---------------------------------------------------------------------------
-drop policy if exists "Users can view own profile"      on public.user_profiles;
-drop policy if exists "Users can update own profile"    on public.user_profiles;
-drop policy if exists "Teachers can view all students"  on public.user_profiles;
+do $$
+declare
+  policy_row record;
+begin
+  for policy_row in
+    select schemaname, tablename, policyname
+    from pg_policies
+    where schemaname = 'public'
+      and (
+        tablename = 'user_profiles'
+        or tablename like 'legacy\_%'
+        -- Belt and braces: if a rename did not happen (fresh project, or a
+        -- half-applied run), catch the un-renamed originals too.
+        or tablename in (
+          'quiz_results', 'learning_dna', 'dream_exams',
+          'coach_plans', 'handwritten_notes'
+        )
+      )
+  loop
+    execute format(
+      'drop policy if exists %I on %I.%I',
+      policy_row.policyname, policy_row.schemaname, policy_row.tablename
+    );
+    raise notice 'Dropped v1 policy "%" on %', policy_row.policyname, policy_row.tablename;
+  end loop;
+end$$;
 
 -- ---------------------------------------------------------------------------
 -- 4. Bring user_profiles up to the v2 shape. All existing rows survive.
