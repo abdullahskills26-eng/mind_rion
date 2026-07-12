@@ -79,6 +79,7 @@ class PaperOut(BaseModel):
     questions: list[QuestionOut]
     time_limit_minutes: int
     generated_by: str
+    badge: Literal["gemma", "engine"] = "engine"
     # Why these questions and not others. Personalisation the student can audit.
     rationale: str = ""
 
@@ -203,6 +204,7 @@ class PlanOut(BaseModel):
     blocks: list[PlanBlockOut]
     total_minutes: int
     generated_by: str
+    badge: Literal["gemma", "engine"] = "engine"
 
 
 class SessionLogRequest(BaseModel):
@@ -340,6 +342,7 @@ class NoteOut(BaseModel):
     transcription: str = ""
     analysis: dict[str, Any] = {}
     generated_by: str = ""
+    badge: Literal["gemma", "engine"] = "engine"
     created_at: str = ""
 
 

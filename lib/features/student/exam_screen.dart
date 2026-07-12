@@ -87,6 +87,26 @@ class ExamController extends StateNotifier<ExamState> {
     }
   }
 
+  Future<void> openAssigned(String paperId) async {
+    state = const ExamState(busy: true);
+    try {
+      final paper = await ref.read(studentActionsProvider).loadPaper(paperId);
+      if (!mounted) return;
+      if (paper.questions.isEmpty) {
+        state = const ExamState(error: 'This class assessment has no questions.');
+        return;
+      }
+      state = ExamState(
+        phase: ExamPhase.briefing,
+        paper: paper,
+        answers: List<int>.filled(paper.questions.length, -1),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      state = ExamState(error: '$error');
+    }
+  }
+
   void start() {
     final paper = state.paper;
     if (paper == null) return;
@@ -266,6 +286,7 @@ class _SetupState extends ConsumerState<_Setup> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    final assigned = ref.watch(assignedPapersProvider);
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
@@ -298,6 +319,37 @@ class _SetupState extends ConsumerState<_Setup> {
           InlineError(widget.state.error!),
           Gap.l,
         ],
+        const SectionHeader(
+          'From your classes',
+          subtitle: 'Teacher-assigned assessments feed back into your class heatmap.',
+        ),
+        assigned.when(
+          loading: () => const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Loading(message: 'Checking your classes…'),
+          ),
+          error: (error, _) => const HonestNote(
+            'Your class assessments could not be loaded yet. Pull to refresh and try again.',
+            title: 'Class assessments unavailable',
+          ),
+          data: (papers) {
+            if (papers.isEmpty) {
+              return const HonestNote(
+                'No class assessments are waiting. When your teacher assigns one, it appears here.',
+                title: 'No class assessments yet',
+              );
+            }
+            return Column(
+              children: [
+                for (final paper in papers) ...[
+                  _AssignedPaperTile(paper: paper),
+                  Gap.m,
+                ],
+              ],
+            );
+          },
+        ),
+        Gap.xxl,
         Text('Subject', style: text.titleMedium),
         Gap.m,
         ChoiceChips<String>(
@@ -334,6 +386,58 @@ class _SetupState extends ConsumerState<_Setup> {
           style: text.bodySmall,
         ),
       ],
+    );
+  }
+}
+
+class _AssignedPaperTile extends ConsumerWidget {
+  const _AssignedPaperTile({required this.paper});
+
+  final Map<String, dynamic> paper;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = paper['id'] as String?;
+    final title = paper['title'] as String? ?? 'Class assessment';
+    final className = paper['class_name'] as String? ?? 'Your class';
+    final subject = paper['subject'] as String? ?? '';
+    final count = (paper['question_count'] as num?)?.toInt() ?? 0;
+    final minutes = (paper['time_limit_minutes'] as num?)?.toInt() ?? 0;
+    return Panel(
+      padding: const EdgeInsets.all(16),
+      onTap: id == null
+          ? null
+          : () => ref.read(examControllerProvider.notifier).openAssigned(id),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: AppTheme.teacher.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(Icons.assignment_rounded, color: AppTheme.teacher),
+          ),
+          Gap.m,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 3),
+                Text(
+                  [className, subject, if (count > 0) '$count questions', if (minutes > 0) '$minutes min']
+                      .where((value) => value.isNotEmpty)
+                      .join(' · '),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          const Icon(Icons.chevron_right_rounded, color: AppTheme.inkFaint),
+        ],
+      ),
     );
   }
 }

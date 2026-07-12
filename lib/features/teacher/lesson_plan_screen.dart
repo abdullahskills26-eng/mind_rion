@@ -383,9 +383,10 @@ class _PlanView extends StatelessWidget {
     final homework = asText(plan['homework']);
     final topic = asText(plan['topic']);
 
-    // The honest path. No model, no plan — but the class's real weaknesses were
-    // still measured, and we say so instead of inventing forty minutes of lesson.
-    final modelMissing = segments.isEmpty && note.isNotEmpty;
+    // A note records the generation path. It does not mean Gemma is offline:
+    // the engine can produce a complete heatmap-based plan if the local model
+    // times out or returns incomplete JSON.
+    final generationNote = note.isNotEmpty;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -396,8 +397,8 @@ class _PlanView extends StatelessWidget {
           action: generatedBy.isEmpty ? null : SourceBadge(generatedBy),
         ),
 
-        if (modelMissing) ...[
-          _ModelNote(note),
+        if (generationNote) ...[
+          _GenerationNote(note),
           Gap.l,
         ],
 
@@ -545,9 +546,9 @@ class _PlanView extends StatelessWidget {
   }
 }
 
-/// No model connected. Told plainly, with what IS real still on the page.
-class _ModelNote extends StatelessWidget {
-  const _ModelNote(this.note);
+/// Describes a fallback without falsely claiming the local model is offline.
+class _GenerationNote extends StatelessWidget {
+  const _GenerationNote(this.note);
 
   final String note;
 
@@ -566,10 +567,10 @@ class _ModelNote extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.cloud_off_rounded, size: 15, color: AppTheme.warning),
+              const Icon(Icons.auto_awesome_outlined, size: 15, color: AppTheme.warning),
               const SizedBox(width: 7),
               Text(
-                'NO MODEL CONNECTED',
+                'EVIDENCE-BASED PLAN',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: const Color(0xFF8A5A00),
                       fontWeight: FontWeight.w800,
@@ -746,13 +747,54 @@ class _SegmentCard extends StatelessWidget {
                 ],
                 if (targetsText.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  Pill(
-                    targetsText,
-                    icon: Icons.track_changes_rounded,
-                    color: AppTheme.critical,
-                  ),
+                  _TargetGap(text: targetsText),
                 ],
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Unlike a short status pill, the model's explanation of a targeted weakness
+/// can be a full sentence. Give it the card's available width and let it wrap
+/// rather than overflowing a narrow lesson-plan column.
+class _TargetGap extends StatelessWidget {
+  const _TargetGap({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: AppTheme.critical.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppTheme.critical.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(Icons.track_changes_rounded,
+                size: 13, color: AppTheme.critical),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              softWrap: true,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.critical,
+                height: 1.3,
+              ),
             ),
           ),
         ],

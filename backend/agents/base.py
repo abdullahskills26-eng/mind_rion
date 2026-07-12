@@ -20,6 +20,7 @@ track produced it.
 from __future__ import annotations
 
 import logging
+import inspect
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
@@ -38,6 +39,28 @@ class Agent(ABC):
 
     def __init__(self, provider: Optional[LLMProvider] = None) -> None:
         self._provider = provider
+
+    def __getattribute__(self, name: str):
+        """Attach origin metadata to every public specialist result.
+
+        The agents have different public entry points (`run`, `insights`, and
+        `lesson_plan`). Centralising this prevents a new fallback branch from
+        accidentally omitting the UI's origin badge.
+        """
+        value = super().__getattribute__(name)
+        if name not in {"run", "insights", "lesson_plan"} or not inspect.ismethod(value):
+            return value
+
+        async def with_origin(*args: Any, **kwargs: Any) -> Any:
+            result = await value(*args, **kwargs)
+            if not isinstance(result, dict):
+                return result
+            payload = dict(result)
+            origin = str(payload.get("generated_by") or "engine")
+            payload.setdefault("badge", "engine" if origin == "engine" else "gemma")
+            return payload
+
+        return with_origin
 
     @property
     def llm(self) -> LLMProvider:

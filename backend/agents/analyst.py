@@ -33,7 +33,7 @@ EVIDENCE_THRESHOLD = 2
 
 
 class AnalystAgent(GenerativeAgent):
-    name = "examiner"  # logged under the examiner channel; it analyses assessments
+    name = "analyst"
     system_prompt = prompts.ANALYST_SYSTEM
 
     async def run(

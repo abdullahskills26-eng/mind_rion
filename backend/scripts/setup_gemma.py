@@ -435,12 +435,14 @@ def main() -> int:
         if not pull(binary, model):
             return 1
 
-    register_modelfile(binary, model)
+    registered = register_modelfile(binary, model)
 
     if not smoke_test(model):
         return 1
 
-    update_env(model)
+    # Prefer the tuned tag when registration succeeded.  Pointing the API at
+    # the base Gemma tag silently bypasses Mindrion's baked-in system prompt.
+    update_env("mindrion" if registered else model)
 
     print()
     say("Gemma 4 is live. Start the API and every agent will use it:", "step")

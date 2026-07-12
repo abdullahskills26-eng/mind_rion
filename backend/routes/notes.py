@@ -110,6 +110,7 @@ async def upload_note(
             if k not in ("transcription", "status", "generated_by")
         },
         generated_by=result.get("generated_by", "engine"),
+        badge=result.get("badge", "engine"),
         created_at=str(saved.get("created_at") or ""),
     )
 
@@ -126,6 +127,7 @@ async def list_notes(user: AuthUser = Depends(require_student)) -> list[NoteOut]
             transcription=row.get("transcription") or "",
             analysis=row.get("analysis") or {},
             generated_by=row.get("analysed_by") or "",
+            badge="gemma" if (row.get("analysed_by") or "") != "engine" else "engine",
             created_at=str(row.get("created_at") or ""),
         )
         for row in rows

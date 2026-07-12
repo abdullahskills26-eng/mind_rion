@@ -99,6 +99,11 @@ final classesProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   return _list(await _api.get('/student/classes'));
 });
 
+/// Teacher-assigned assessments, discovered through the student's enrolments.
+final assignedPapersProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
+  return _list(await _api.get('/student/papers/assigned'));
+});
+
 final notesProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   return _list(await _api.get('/student/notes'));
 });
@@ -140,7 +145,8 @@ class StudentActions {
       ..invalidate(studentDashboardProvider)
       ..invalidate(studentDnaProvider)
       ..invalidate(forecastsProvider)
-      ..invalidate(timelineProvider);
+      ..invalidate(timelineProvider)
+      ..invalidate(assignedPapersProvider);
 
     return AttemptResult.fromJson(_map(json));
   }

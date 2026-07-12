@@ -58,12 +58,14 @@ class Settings:
         self.ollama_host: str = os.getenv(
             "OLLAMA_HOST", "http://127.0.0.1:11434"
         ).rstrip("/")
-        # Real Ollama tags: gemma4:e2b | gemma4:e4b | gemma4:12b | gemma4:26b | gemma4:31b
-        self.gemma_model: str = os.getenv("GEMMA_MODEL", "gemma4:12b")
+        # `mindrion` is the locally registered model built from a Gemma base
+        # model by scripts/setup_gemma.py. A base tag can still be supplied for
+        # development, but production should use the tuned model.
+        self.gemma_model: str = os.getenv("GEMMA_MODEL", "mindrion")
         # Gemma 4 supports a configurable thinking mode. Off by default because
         # tutoring responses need to be fast; turn on for hard reasoning tasks.
         self.gemma_thinking: bool = _bool("GEMMA_THINKING", False)
-        self.gemma_num_ctx: int = _int("GEMMA_NUM_CTX", 8192)
+        self.gemma_num_ctx: int = _int("GEMMA_NUM_CTX", 4096)
         self.gemma_keep_alive: str = os.getenv("GEMMA_KEEP_ALIVE", "30m")
 
         # Google AI Studio
@@ -73,8 +75,10 @@ class Settings:
         # Shared generation knobs
         self.llm_temperature: float = _float("LLM_TEMPERATURE", 0.7)
         self.llm_max_tokens: int = _int("LLM_MAX_TOKENS", 2048)
+        # One bounded local inference attempt. The Flutter client waits 150
+        # seconds, giving a warm 12B local model time to produce compact JSON.
         self.llm_timeout_seconds: float = _float("LLM_TIMEOUT_SECONDS", 120.0)
-        self.llm_max_retries: int = _int("LLM_MAX_RETRIES", 2)
+        self.llm_max_retries: int = _int("LLM_MAX_RETRIES", 0)
         # If the model is unreachable or returns garbage, silently fall back to
         # the deterministic engine so a demo never dies on a cold model.
         self.llm_fallback_to_heuristic: bool = _bool("LLM_FALLBACK_TO_HEURISTIC", True)

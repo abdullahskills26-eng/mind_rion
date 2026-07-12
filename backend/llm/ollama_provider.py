@@ -111,7 +111,13 @@ class OllamaProvider(LLMProvider):
                 await asyncio.sleep(0.4 * (attempt + 1))
                 continue
 
-            data = response.json()
+            try:
+                data = response.json()
+            except ValueError as exc:
+                last_error = LLMUnavailable("Ollama returned invalid JSON")
+                logger.warning("Ollama returned invalid JSON (attempt %s): %s", attempt + 1, exc)
+                await asyncio.sleep(0.4 * (attempt + 1))
+                continue
             message = data.get("message") or {}
             return LLMResult(
                 text=str(message.get("content") or ""),

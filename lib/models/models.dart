@@ -298,6 +298,7 @@ class Paper {
     required this.questions,
     required this.timeLimitMinutes,
     required this.generatedBy,
+    this.badge = 'engine',
     this.paperType = 'practice',
     this.rationale = '',
   });
@@ -312,11 +313,12 @@ class Paper {
   /// 'engine' or e.g. 'ollama:gemma4:12b'. Shown in the UI — the student should
   /// always be able to see what produced their paper.
   final String generatedBy;
+  final String badge;
 
   /// Why THESE questions. Personalisation the student can audit.
   final String rationale;
 
-  bool get byGemma => generatedBy.contains('gemma') || generatedBy.contains('google');
+  bool get byGemma => badge == 'gemma';
 
   factory Paper.fromJson(Map<String, dynamic> json) => Paper(
         id: _s(json['id']),
@@ -329,6 +331,7 @@ class Paper {
             .toList(),
         timeLimitMinutes: _i(json['time_limit_minutes'], 10),
         generatedBy: _s(json['generated_by'], 'engine'),
+        badge: _s(json['badge'], _s(json['generated_by'], 'engine') == 'engine' ? 'engine' : 'gemma'),
         rationale: _s(json['rationale']),
       );
 }
@@ -457,6 +460,7 @@ class StudyPlan {
     required this.blocks,
     required this.totalMinutes,
     required this.generatedBy,
+    this.badge = 'engine',
     this.skip = const [],
     this.id,
   });
@@ -470,6 +474,7 @@ class StudyPlan {
   final List<Map<String, dynamic>> skip;
   final int totalMinutes;
   final String generatedBy;
+  final String badge;
 
   factory StudyPlan.fromJson(Map<String, dynamic> json) => StudyPlan(
         id: json['id'] as String?,
@@ -481,6 +486,7 @@ class StudyPlan {
         skip: _maps(json['skip']),
         totalMinutes: _i(json['total_minutes']),
         generatedBy: _s(json['generated_by'], 'engine'),
+        badge: _s(json['badge'], _s(json['generated_by'], 'engine') == 'engine' ? 'engine' : 'gemma'),
       );
 }
 

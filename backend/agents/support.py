@@ -318,38 +318,115 @@ class TeacherAgent(Agent):
                 class_weaknesses=class_weaknesses[:10],
             ),
             temperature=0.7,
-            max_tokens=2500,
+            # A focused plan fits comfortably in this budget. Keeping it
+            # compact is important on the local 12B model: an over-large
+            # generation can outlive the mobile request and trigger fallback.
+            max_tokens=800,
         )
 
         if generated and generated.get("segments"):
             return {**generated, "generated_by": self.model_tag}
 
+        # A local model can be reachable yet still fail a structured response
+        # (for example, a reasoning model may use its token budget on an
+        # internal ``thought`` field).  A lesson must remain usable in that
+        # case: the class heatmap is real evidence, and can drive a complete,
+        # honest teaching sequence without inventing claims about the class.
+        return self._computed_lesson_plan(
+            topic=topic,
+            minutes=minutes,
+            class_weaknesses=class_weaknesses,
+        )
+
+    @staticmethod
+    def _computed_lesson_plan(
+        *, topic: str, minutes: int, class_weaknesses: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        primary = class_weaknesses[0] if class_weaknesses else {}
+        concept = str(primary.get("concept") or topic)
+        misconception = str(primary.get("shared_misconception") or "")
+        target = (
+            f"{concept}: replace the rule ‘{misconception}’ with a tested method"
+            if misconception
+            else f"{concept}: make the underlying method visible and test it"
+        )
+
+        # Keep every block positive and make the sequence add up exactly to
+        # the requested lesson length, including short lessons.
+        hook_minutes = max(2, round(minutes * 0.10))
+        check_minutes = max(3, round(minutes * 0.20))
+        practice_minutes = max(4, round(minutes * 0.35))
+        explain_minutes = max(3, minutes - hook_minutes - check_minutes - practice_minutes)
+        total = hook_minutes + explain_minutes + practice_minutes + check_minutes
+        if total != minutes:
+            check_minutes += minutes - total
+
         return {
             "topic": topic,
-            "objectives": [],
-            "hook": "",
-            "segments": [],
+            "objectives": [
+                f"Explain the method for {concept} in their own words.",
+                f"Solve a new {concept} problem and justify each step.",
+            ],
+            "hook": (
+                f"Put up one plausible wrong answer for {concept} and ask: “What rule "
+                "could make this answer seem right?”"
+            ),
+            "segments": [
+                {
+                    "minutes": hook_minutes,
+                    "title": "Surface the rule",
+                    "what_teacher_does": (
+                        "Show a short diagnostic example without correcting it yet. "
+                        "Collect two or three explanations."
+                    ),
+                    "what_students_do": "Commit to an answer, then explain the rule they used.",
+                    "targets_weakness": target,
+                },
+                {
+                    "minutes": explain_minutes,
+                    "title": "Model the method",
+                    "what_teacher_does": (
+                        f"Work one example of {concept} aloud, naming why each step is needed "
+                        "and contrasting it with the tempting wrong rule."
+                    ),
+                    "what_students_do": "Annotate each step with the reason it is valid.",
+                    "targets_weakness": target,
+                },
+                {
+                    "minutes": practice_minutes,
+                    "title": "Guided practice",
+                    "what_teacher_does": (
+                        "Circulate with one probing question: “Which step proves your answer "
+                        "uses the right rule?”"
+                    ),
+                    "what_students_do": "Solve two matched examples, compare methods, and correct one error.",
+                    "targets_weakness": target,
+                },
+                {
+                    "minutes": check_minutes,
+                    "title": "Independent check",
+                    "what_teacher_does": "Use an exit problem and sort responses by the rule students used.",
+                    "what_students_do": "Solve one fresh problem independently and write one sentence of reasoning.",
+                    "targets_weakness": target,
+                },
+            ],
             "misconception_checks": [
                 {
-                    "ask": f"What do your students think {w.get('concept')} means?",
-                    "wrong_answer_means": w.get("shared_misconception")
-                    or "Unknown — no shared misconception detected yet.",
+                    "ask": f"Which rule did you use to solve this {concept} problem, and why?",
+                    "wrong_answer_means": misconception
+                    or "The student may be applying a procedure without a secure reason.",
                 }
-                for w in class_weaknesses[:5]
             ],
-            "exit_ticket": None,
-            "homework": "",
+            "exit_ticket": f"Solve one new {concept} problem and name the step that makes your method valid.",
+            "homework": f"Complete two short {concept} problems; for each, write the rule that justifies your first step.",
             "generated_by": "engine",
-            "note": (
-                "Writing a lesson plan needs a language model. What I can tell you without one is "
-                "where this class is actually weak (below), so you know what the lesson has to fix. "
-                "Connect Gemma 4 for the full plan."
-            ),
+            "note": "Gemma is available but did not return a complete structured plan. This evidence-based plan was generated from the class heatmap.",
+            "class_weaknesses": class_weaknesses[:10],
         }
 
 
 class ParentAgent(GenerativeAgent):
-    name = "teacher"
+    name = "parent"
     system_prompt = prompts.PARENT_SYSTEM
 
     async def run(

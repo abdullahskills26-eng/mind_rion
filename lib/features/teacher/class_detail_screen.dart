@@ -553,7 +553,8 @@ class _PaperResultDialog extends StatelessWidget {
     final title = asText(result['title']);
     final rationale = asText(result['rationale']);
     final generatedBy = asText(result['generated_by']);
-    final questions = asMaps(result['questions']).length;
+    final questions = asCount(result['question_count']) ?? 0;
+    final assignedTo = asCount(result['assigned_to']) ?? 0;
 
     return AlertDialog(
       backgroundColor: AppTheme.card,
@@ -576,6 +577,9 @@ class _PaperResultDialog extends StatelessWidget {
                 if (questions > 0)
                   Pill('$questions questions',
                       icon: Icons.help_outline_rounded, color: AppTheme.inkSoft),
+                if (assignedTo > 0)
+                  Pill('$assignedTo student${assignedTo == 1 ? '' : 's'}',
+                      icon: Icons.people_alt_outlined, color: AppTheme.teacher),
                 if (generatedBy.isNotEmpty) SourceBadge(generatedBy),
               ],
             ),

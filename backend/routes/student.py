@@ -233,8 +233,39 @@ async def generate_paper(
         questions=[_question_out(q) for q in paper["questions"]],
         time_limit_minutes=paper["time_limit_minutes"],
         generated_by=paper["generated_by"],
+        badge=paper.get("badge", "engine"),
         rationale=paper.get("rationale", ""),
     )
+
+
+@router.get("/papers/assigned")
+async def assigned_papers(user: AuthUser = Depends(require_student)) -> list[dict]:
+    """Class assessments the student can open from their Exam tab.
+
+    A teacher assigning a paper is only useful when it reaches the student's
+    product.  Resolve the student's enrolments first, then return only papers
+    belonging to those classes; this keeps discovery and the access check in
+    ``get_paper`` aligned.
+    """
+    classes = await enrollment_repo.classes_of(user.id)
+    assigned: list[dict] = []
+    for klass in classes:
+        for paper in await artifact_repo.papers_for_class(klass["id"]):
+            assigned.append(
+                {
+                    "id": paper.get("id"),
+                    "title": paper.get("title") or "Class assessment",
+                    "subject": paper.get("subject") or klass.get("subject") or "Mixed",
+                    "class_id": klass["id"],
+                    "class_name": klass.get("name") or "Your class",
+                    "question_count": len(paper.get("questions") or []),
+                    "time_limit_minutes": int(paper.get("time_limit_minutes") or 0),
+                    "generated_by": paper.get("generated_by") or "engine",
+                    "created_at": paper.get("created_at"),
+                }
+            )
+    assigned.sort(key=lambda paper: str(paper.get("created_at") or ""), reverse=True)
+    return assigned
 
 
 @router.get("/papers/{paper_id}", response_model=PaperOut)
@@ -262,6 +293,7 @@ async def get_paper(
         questions=[_question_out(q) for q in paper.get("questions") or []],
         time_limit_minutes=paper["time_limit_minutes"],
         generated_by=paper.get("generated_by", "engine"),
+        badge="gemma" if paper.get("generated_by", "engine") != "engine" else "engine",
         rationale=paper.get("rationale") or "",
     )
 

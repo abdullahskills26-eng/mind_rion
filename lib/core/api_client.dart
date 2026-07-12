@@ -153,7 +153,10 @@ class ApiClient {
     }
   }
 
-  static const _timeout = Duration(seconds: 90);
+  // A locally hosted 12B model can need more than a minute for its first
+  // structured response. This remains above the backend's 120-second model
+  // deadline so the client receives its explicit engine fallback when needed.
+  static const _timeout = Duration(seconds: 150);
 
   dynamic _decode(http.Response response) {
     final status = response.statusCode;
