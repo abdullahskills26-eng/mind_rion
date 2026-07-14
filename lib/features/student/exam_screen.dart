@@ -258,7 +258,7 @@ class _ExamScreenState extends ConsumerState<ExamScreen> {
 // (a) Setup
 // ---------------------------------------------------------------------------
 
-const _subjects = [
+const _defaultSubjects = [
   'Mixed',
   'Mathematics',
   'Physics',
@@ -283,10 +283,37 @@ class _SetupState extends ConsumerState<_Setup> {
   String _subject = 'Mixed';
   int _count = 8;
 
+  List<String> _buildSubjects(List<Map<String, dynamic>> classes) {
+    if (classes.isEmpty) return _defaultSubjects;
+    final classSubjects = classes
+        .map((c) => (c['subject'] as String?)?.trim() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList();
+    final result = <String>['Mixed'];
+    for (final s in classSubjects) {
+      if (!result.contains(s)) result.add(s);
+    }
+    for (final s in _defaultSubjects) {
+      if (!result.contains(s)) result.add(s);
+    }
+    return result;
+  }
+
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final assigned = ref.watch(assignedPapersProvider);
+    final classesAsync = ref.watch(classesProvider);
+    final subjects = classesAsync.maybeWhen(
+      data: _buildSubjects,
+      orElse: () => _defaultSubjects,
+    );
+    if (!subjects.contains(_subject)) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) { if (mounted) setState(() => _subject = 'Mixed'); },
+      );
+    }
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
@@ -353,7 +380,7 @@ class _SetupState extends ConsumerState<_Setup> {
         Text('Subject', style: text.titleMedium),
         Gap.m,
         ChoiceChips<String>(
-          values: _subjects,
+          values: subjects,
           selected: _subject,
           onChanged: (v) => setState(() => _subject = v),
           label: (v) => v,

@@ -11,6 +11,8 @@ not a class of weak students.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -32,6 +34,7 @@ from models.schemas import (
     CreateClassRequest,
     LessonPlanRequest,
     TeacherDashboardOut,
+    UploadAssessmentRequest,
     UserOut,
 )
 from services import twin
@@ -242,6 +245,17 @@ async def lesson_plans(user: AuthUser = Depends(require_teacher)) -> list[dict]:
     return await artifact_repo.lesson_plans_for(user.id)
 
 
+@router.delete("/lesson-plans/{plan_id}", status_code=204)
+async def delete_lesson_plan(
+    plan_id: str, user: AuthUser = Depends(require_teacher)
+) -> None:
+    """Delete one of the teacher's own lesson plans."""
+    deleted = await artifact_repo.delete_lesson_plan(plan_id, user.id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Lesson plan not found or not yours")
+
+
+
 @router.post("/papers/assign")
 async def assign_paper(
     req: AssignPaperRequest, user: AuthUser = Depends(require_teacher)
@@ -327,6 +341,58 @@ async def assign_paper(
         "assigned_to": len(student_ids),
         "generated_by": paper["generated_by"],
         "rationale": paper.get("rationale", ""),
+    }
+
+
+@router.post("/papers/upload")
+async def upload_assessment(
+    req: UploadAssessmentRequest, user: AuthUser = Depends(require_teacher)
+) -> dict:
+    """Upload a teacher-authored assessment to a class.
+
+    Unlike /papers/assign which generates questions via the examiner, this
+    endpoint accepts questions the teacher wrote themselves — for pop quizzes,
+    end-of-topic tests, or any assessment the teacher wants full control over.
+    Each question must have text, four options, and the correct index.
+    The assessment appears on every student's exam tab under "From your classes".
+    """
+    if not await class_repo.owns(req.class_id, user.id):
+        raise HTTPException(status_code=403, detail="That is not your class")
+
+    if len(req.questions) < 1:
+        raise HTTPException(status_code=422, detail="At least one question is required.")
+
+    for i, q in enumerate(req.questions):
+        if not q.text.strip():
+            raise HTTPException(status_code=422, detail=f"Question {i + 1} has no text.")
+        if len(q.options) < 2:
+            raise HTTPException(status_code=422, detail=f"Question {i + 1} needs at least 2 options.")
+        if q.correct_index < 0 or q.correct_index >= len(q.options):
+            raise HTTPException(status_code=422, detail=f"Question {i + 1} has an invalid correct_index.")
+
+    student_ids = await enrollment_repo.student_ids(req.class_id)
+
+    saved = await artifact_repo.save_paper(
+        {
+            "owner_id": None,
+            "class_id": req.class_id,
+            "title": req.title,
+            "subject": req.subject,
+            "paper_type": "class_assessment",
+            "questions": [q.model_dump() for q in req.questions],
+            "time_limit_minutes": req.time_limit_minutes,
+            "generated_by": "teacher",
+            "rationale": req.rationale or f"Assessment created by teacher for {req.subject}.",
+        }
+    )
+
+    return {
+        "id": saved.get("id"),
+        "title": saved.get("title"),
+        "question_count": len(req.questions),
+        "assigned_to": len(student_ids),
+        "generated_by": "teacher",
+        "rationale": saved.get("rationale", ""),
     }
 
 

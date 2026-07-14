@@ -274,6 +274,67 @@ class ExaminerAgent(GenerativeAgent):
             "rationale": self._rationale(targets, source="engine"),
         }
 
+    def _fallback_questions(self, subject: str, count: int) -> list[dict[str, Any]]:
+        """Hardcoded diagnostic questions when the question bank is empty.
+
+        Seed migration (0007_seed_curriculum.sql) provides 60 proper questions
+        with full distractor_rationale per option — these are used when the bank
+        has been seeded. This fallback exists so the app is still usable on a
+        fresh Supabase project before the SQL editor is opened.
+        """
+        bank: dict[str, list[dict[str, Any]]] = {
+            "Mathematics": [
+                {"text": "What is 2 + 2?", "options": ["3", "4", "5", "6"], "correct_index": 1, "topic": "Number Systems", "difficulty": "easy", "explanation": "2 plus 2 equals 4."},
+                {"text": "What is 10% of 200?", "options": ["10", "20", "30", "40"], "correct_index": 1, "topic": "Fractions and Decimals", "difficulty": "easy", "explanation": "10% of 200 = 0.1 x 200 = 20."},
+                {"text": "Solve for x: x + 5 = 12", "options": ["5", "6", "7", "8"], "correct_index": 2, "topic": "Algebra", "difficulty": "easy", "explanation": "x = 12 - 5 = 7."},
+                {"text": "What is the area of a rectangle with length 6 and width 4?", "options": ["10", "20", "24", "48"], "correct_index": 2, "topic": "Algebra", "difficulty": "easy", "explanation": "Area = length x width = 6 x 4 = 24."},
+                {"text": "Simplify: 2(3x + 1)", "options": ["5x + 2", "6x + 2", "6x + 1", "3x + 2"], "correct_index": 1, "topic": "Algebra", "difficulty": "medium", "explanation": "2(3x + 1) = 6x + 2."},
+            ],
+            "Physics": [
+                {"text": "Which of these is a unit of force?", "options": ["Joule", "Newton", "Watt", "Pascal"], "correct_index": 1, "topic": "Units and Measurement", "difficulty": "easy", "explanation": "The Newton (N) is the SI unit of force."},
+                {"text": "What is the speed of a car that travels 100 m in 10 s?", "options": ["5 m/s", "10 m/s", "20 m/s", "100 m/s"], "correct_index": 1, "topic": "Kinematics", "difficulty": "easy", "explanation": "Speed = distance / time = 100 / 10 = 10 m/s."},
+                {"text": "Which force opposes motion between two surfaces?", "options": ["Gravity", "Magnetism", "Friction", "Tension"], "correct_index": 2, "topic": "Newtons Laws", "difficulty": "easy", "explanation": "Friction opposes the relative motion of two surfaces in contact."},
+            ],
+            "Chemistry": [
+                {"text": "What is the chemical symbol for water?", "options": ["H2O", "CO2", "NaCl", "O2"], "correct_index": 0, "topic": "Atomic Structure", "difficulty": "easy", "explanation": "Water is H2O, two hydrogen atoms bonded to one oxygen."},
+                {"text": "What is the pH of a neutral solution?", "options": ["0", "3", "7", "14"], "correct_index": 2, "topic": "Acids and Bases", "difficulty": "easy", "explanation": "pH 7 is neutral at 25 degrees Celsius."},
+            ],
+            "Biology": [
+                {"text": "What organelle is the powerhouse of the cell?", "options": ["Nucleus", "Mitochondrion", "Ribosome", "Chloroplast"], "correct_index": 1, "topic": "Cell Structure", "difficulty": "easy", "explanation": "The mitochondrion produces ATP through cellular respiration."},
+                {"text": "What is the process called when plants make their own food?", "options": ["Respiration", "Digestion", "Photosynthesis", "Fermentation"], "correct_index": 2, "topic": "Photosynthesis", "difficulty": "easy", "explanation": "Photosynthesis uses sunlight, CO2 and water to produce glucose and oxygen."},
+            ],
+            "English": [
+                {"text": "Which word is a noun?", "options": ["Run", "Quickly", "Happiness", "And"], "correct_index": 2, "topic": "Grammar", "difficulty": "easy", "explanation": "Happiness is a noun (a thing/feeling)."},
+                {"text": "What is the past tense of 'go'?", "options": ["Goes", "Going", "Gone", "Went"], "correct_index": 3, "topic": "Grammar", "difficulty": "easy", "explanation": "The past tense of 'go' is 'went'."},
+            ],
+            "History": [
+                {"text": "In which year did World War II end?", "options": ["1943", "1944", "1945", "1946"], "correct_index": 2, "topic": "World War II", "difficulty": "easy", "explanation": "World War II ended in 1945."},
+                {"text": "Who was the first President of the United States?", "options": ["Thomas Jefferson", "George Washington", "Abraham Lincoln", "John Adams"], "correct_index": 1, "topic": "American History", "difficulty": "easy", "explanation": "George Washington was the first US President (1789-1797)."},
+            ],
+        }
+
+        # Try to find the subject; fall back to "Mixed" which uses all subjects
+        if subject.lower() == "mixed":
+            all_questions: list[dict[str, Any]] = []
+            for subj_questions in bank.values():
+                all_questions.extend(subj_questions[:3])  # take the first few from each
+            import random
+            random.shuffle(all_questions)
+            return all_questions[:count]
+
+        for subj, questions in bank.items():
+            if subj.lower() == subject.lower():
+                return questions[:count]
+
+        # If subject not found, use a generic mix
+        generic = [
+            {"text": "What is the capital of France?", "options": ["London", "Berlin", "Paris", "Madrid"], "correct_index": 2, "topic": "Geography", "difficulty": "easy", "explanation": "Paris is the capital of France."},
+            {"text": "Which planet is known as the Red Planet?", "options": ["Venus", "Mars", "Jupiter", "Saturn"], "correct_index": 1, "topic": "Astronomy", "difficulty": "easy", "explanation": "Mars appears red due to iron oxide on its surface."},
+            {"text": "How many sides does a triangle have?", "options": ["2", "3", "4", "5"], "correct_index": 1, "topic": "Geometry", "difficulty": "easy", "explanation": "A triangle has three sides."},
+            {"text": "What is the largest ocean on Earth?", "options": ["Atlantic", "Indian", "Arctic", "Pacific"], "correct_index": 3, "topic": "Geography", "difficulty": "easy", "explanation": "The Pacific Ocean is the largest."},
+        ]
+        return generic[:count]
+
     async def _baseline(self, subject: str, question_count: int) -> dict[str, Any]:
         """No profile yet: a spread that maps the territory rather than pretending to know it."""
         pool = await question_repo.sample(
@@ -281,16 +342,31 @@ class ExaminerAgent(GenerativeAgent):
             limit=question_count * 3,
         )
         if not pool:
+            # Fallback: use hardcoded questions so the app works without seed migration
+            fallback = self._fallback_questions(subject, question_count)
+            if not fallback:
+                return {
+                    "title": "No questions available",
+                    "subject": subject,
+                    "paper_type": "baseline",
+                    "questions": [],
+                    "time_limit_minutes": 10,
+                    "generated_by": "engine",
+                    "rationale": (
+                        "The question bank is empty. Run the seed migration "
+                        "(supabase/migrations/0007_seed_curriculum.sql)."
+                    ),
+                }
             return {
-                "title": "No questions available",
+                "title": f"Baseline Assessment — {subject}",
                 "subject": subject,
                 "paper_type": "baseline",
-                "questions": [],
-                "time_limit_minutes": 10,
+                "questions": [self._normalise(q) for q in fallback],
+                "time_limit_minutes": max(5, len(fallback) * 2),
                 "generated_by": "engine",
                 "rationale": (
-                    "The question bank is empty. Run the seed migration "
-                    "(supabase/migrations/0007_seed_curriculum.sql)."
+                    "This is your first assessment, so it spreads across topics to find out "
+                    "where you actually stand. Every paper after this one will target your gaps."
                 ),
             }
 

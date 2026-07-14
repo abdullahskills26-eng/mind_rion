@@ -90,6 +90,45 @@ class _LessonPlanScreenState extends ConsumerState<LessonPlanScreen> {
     }
   }
 
+  Future<void> _deletePlan(Map<String, dynamic> item) async {
+    final planId = item['id'] as String?;
+    if (planId == null) return;
+
+    final topic = (item['topic'] as String?)?.isNotEmpty == true
+        ? item['topic'] as String
+        : 'this lesson plan';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete lesson plan?'),
+        content: Text('"$topic" will be permanently removed.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: AppTheme.critical),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await ref.read(teacherActionsProvider).deleteLessonPlan(planId);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete: $e')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final classes =
@@ -259,6 +298,7 @@ class _LessonPlanScreenState extends ConsumerState<LessonPlanScreen> {
                     _PastPlanTile(
                       item: item,
                       onOpen: () => _show(planPayload(item)),
+                      onDelete: () => _deletePlan(item),
                     ),
                     Gap.m,
                   ],
@@ -286,10 +326,15 @@ Map<String, dynamic> planPayload(Map<String, dynamic> item) {
 }
 
 class _PastPlanTile extends StatelessWidget {
-  const _PastPlanTile({required this.item, required this.onOpen});
+  const _PastPlanTile({
+    required this.item,
+    required this.onOpen,
+    required this.onDelete,
+  });
 
   final Map<String, dynamic> item;
   final VoidCallback onOpen;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -343,6 +388,17 @@ class _PastPlanTile extends StatelessWidget {
             Gap.s,
             SourceBadge(generatedBy),
           ],
+          Gap.s,
+          // Delete button
+          IconButton(
+            onPressed: onDelete,
+            icon: const Icon(Icons.delete_outline_rounded),
+            iconSize: 20,
+            color: AppTheme.critical,
+            tooltip: 'Delete plan',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+          ),
         ],
       ),
     );
@@ -379,7 +435,10 @@ class _PlanView extends StatelessWidget {
     final hook = asText(plan['hook']);
     final segments = asMaps(plan['segments']);
     final checks = asMaps(plan['misconception_checks']);
-    final exitTicket = asText(plan['exit_ticket']);
+    final exitTicketRaw = plan['exit_ticket'];
+    final exitTicket = exitTicketRaw is Map<String, dynamic>
+        ? (exitTicketRaw['text'] as String? ?? asText(exitTicketRaw))
+        : asText(exitTicketRaw);
     final homework = asText(plan['homework']);
     final topic = asText(plan['topic']);
 
@@ -511,6 +570,10 @@ class _PlanView extends StatelessWidget {
                 ),
                 Gap.s,
                 Text(exitTicket, style: Theme.of(context).textTheme.bodyLarge),
+                if (plan['exit_ticket'] is Map<String, dynamic>) ...[
+                  Gap.m,
+                  _ExitTicketOptions(plan['exit_ticket'] as Map<String, dynamic>),
+                ],
               ],
             ),
           ),
@@ -828,6 +891,87 @@ class _Line extends StatelessWidget {
         Expanded(
           child: Text(text, style: Theme.of(context).textTheme.bodyMedium),
         ),
+      ],
+    );
+  }
+}
+
+/// Exit ticket options that can be displayed when exit_ticket is a Map.
+class _ExitTicketOptions extends StatelessWidget {
+  const _ExitTicketOptions(this.raw);
+
+  final Map<String, dynamic> raw;
+
+  @override
+  Widget build(BuildContext context) {
+    final options = (raw['options'] as List?)?.cast<String>() ?? const <String>[];
+    final correctIndex = raw['correct_index'] as int? ?? 0;
+
+    if (options.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 8),
+        Text('Options:', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: AppTheme.inkSoft)),
+        const SizedBox(height: 6),
+        for (var i = 0; i < options.length; i++) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            margin: const EdgeInsets.only(bottom: 6),
+            decoration: BoxDecoration(
+              color: i == correctIndex
+                  ? AppTheme.good.withValues(alpha: 0.08)
+                  : AppTheme.surface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: i == correctIndex
+                    ? AppTheme.good.withValues(alpha: 0.3)
+                    : AppTheme.hairline,
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 22,
+                  height: 22,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: i == correctIndex ? AppTheme.good : Colors.transparent,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(
+                      color: i == correctIndex ? AppTheme.good : AppTheme.inkFaint,
+                    ),
+                  ),
+                  child: Text(
+                    String.fromCharCode(65 + i),
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: i == correctIndex ? Colors.white : AppTheme.inkFaint,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    options[i],
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: i == correctIndex ? FontWeight.w600 : null,
+                        ),
+                  ),
+                ),
+                if (i == correctIndex)
+                  const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Icon(Icons.check_circle_rounded,
+                        size: 16, color: AppTheme.good),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }

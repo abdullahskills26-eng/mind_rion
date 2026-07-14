@@ -252,6 +252,8 @@ class _NoAssessments extends StatelessWidget {
           ),
           Gap.l,
           _AssignPaperButton(classId: classId, schoolClass: schoolClass),
+          Gap.m,
+          _UploadAssessmentButton(classId: classId, schoolClass: schoolClass),
         ],
       ),
     );
@@ -543,6 +545,514 @@ class _AssignPaperDialogState extends State<_AssignPaperDialog> {
 }
 
 /// The rationale is the point: the teacher can audit WHY these questions.
+// ---------------------------------------------------------------------------
+// Upload a teacher-authored assessment
+// ---------------------------------------------------------------------------
+
+class _UploadAssessmentButton extends ConsumerStatefulWidget {
+  const _UploadAssessmentButton({required this.classId, required this.schoolClass});
+
+  final String classId;
+  final SchoolClass schoolClass;
+
+  @override
+  ConsumerState<_UploadAssessmentButton> createState() => _UploadAssessmentButtonState();
+}
+
+class _UploadAssessmentButtonState extends ConsumerState<_UploadAssessmentButton> {
+  bool _busy = false;
+
+  Future<void> _run() async {
+    final options = await showDialog<_UploadOptions>(
+      context: context,
+      builder: (_) => const _UploadAssessmentDialog(),
+    );
+    if (options == null || !mounted) return;
+
+    setState(() => _busy = true);
+
+    try {
+      final result = await ref.read(teacherActionsProvider).uploadAssessment(
+            classId: widget.classId,
+            title: options.title,
+            subject: options.subject,
+            questions: options.questions,
+            timeLimitMinutes: options.timeLimitMinutes,
+            rationale: options.rationale,
+          );
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text('"${options.title}" assigned to the class.'),
+        ));
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('$error')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        onPressed: _busy ? null : _run,
+        icon: _busy
+            ? const SizedBox(
+                width: 17,
+                height: 17,
+                child: CircularProgressIndicator(strokeWidth: 2.2),
+              )
+            : const Icon(Icons.upload_file_rounded, size: 18),
+        label: Text(_busy ? 'Uploading…' : 'Upload your own assessment'),
+      ),
+    );
+  }
+}
+
+class _UploadOptions {
+  const _UploadOptions({
+    required this.title,
+    required this.subject,
+    required this.questions,
+    this.timeLimitMinutes = 30,
+    this.rationale,
+  });
+
+  final String title;
+  final String subject;
+  final List<Map<String, dynamic>> questions;
+  final int timeLimitMinutes;
+  final String? rationale;
+}
+
+class _UploadAssessmentDialog extends StatefulWidget {
+  const _UploadAssessmentDialog();
+
+  @override
+  State<_UploadAssessmentDialog> createState() => _UploadAssessmentDialogState();
+}
+
+class _UploadAssessmentDialogState extends State<_UploadAssessmentDialog> {
+  final _titleCtrl = TextEditingController(text: 'Pop Quiz');
+  final _subjectCtrl = TextEditingController(text: 'Mixed');
+  final _rationaleCtrl = TextEditingController();
+  int _timeLimit = 30;
+
+  // Questions with dynamic form fields
+  final _questions = <_QuestionForm>[
+    _QuestionForm(),
+    _QuestionForm(),
+  ];
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _subjectCtrl.dispose();
+    _rationaleCtrl.dispose();
+    for (final q in _questions) q.dispose();
+    super.dispose();
+  }
+
+  void _addQuestion() {
+    setState(() {
+      _questions.add(_QuestionForm());
+    });
+  }
+
+  void _removeQuestion(int index) {
+    if (_questions.length <= 1) return;
+    setState(() {
+      _questions[index].dispose();
+      _questions.removeAt(index);
+    });
+  }
+
+  Map<String, dynamic>? _validate() {
+    final title = _titleCtrl.text.trim();
+    final subject = _subjectCtrl.text.trim();
+
+    if (title.isEmpty) return {'error': 'Enter a title for the assessment.'};
+    if (subject.isEmpty) return {'error': 'Enter a subject.'};
+
+    final questionsOut = <Map<String, dynamic>>[];
+    for (var i = 0; i < _questions.length; i++) {
+      final q = _questions[i];
+      final text = q.textCtrl.text.trim();
+      if (text.isEmpty) {
+        return {'error': 'Question ${i + 1} has no text.'};
+      }
+
+      final options = [
+        q.optionCtrl1.text.trim(),
+        q.optionCtrl2.text.trim(),
+        q.optionCtrl3.text.trim(),
+        q.optionCtrl4.text.trim(),
+      ];
+      if (options.any((o) => o.isEmpty)) {
+        return {'error': 'Question ${i + 1} has an empty option.'};
+      }
+
+      final correctKey = q.selectedCorrect;
+      if (correctKey < 0 || correctKey >= 4) {
+        return {'error': 'Question ${i + 1} needs a correct answer selected.'};
+      }
+
+      questionsOut.add({
+        'text': text,
+        'options': options,
+        'correct_index': correctKey,
+        'topic': q.topicCtrl.text.trim().isEmpty ? 'General' : q.topicCtrl.text.trim(),
+        'difficulty': q.difficulty,
+      });
+    }
+
+    return {
+      'title': title,
+      'subject': subject.isEmpty ? 'Mixed' : subject,
+      'questions': questionsOut,
+      'time_limit_minutes': _timeLimit,
+      'rationale': _rationaleCtrl.text.trim().isEmpty
+          ? null
+          : _rationaleCtrl.text.trim(),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.card,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: const Text('Upload your assessment'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Write your own questions. They appear on every student\'s exam tab.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            Gap.l,
+            TextField(
+              controller: _titleCtrl,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(labelText: 'Assessment title'),
+            ),
+            Gap.m,
+            TextField(
+              controller: _subjectCtrl,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Subject'),
+            ),
+            Gap.m,
+            Text('Time limit (minutes)', style: Theme.of(context).textTheme.labelLarge),
+            Gap.s,
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final t in [10, 15, 20, 30, 45, 60])
+                  ChoiceChip(
+                    label: Text('$t'),
+                    selected: _timeLimit == t,
+                    onSelected: (_) => setState(() => _timeLimit = t),
+                  ),
+              ],
+            ),
+            Gap.l,
+            TextField(
+              controller: _rationaleCtrl,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Rationale / note (optional)',
+                hintText: 'Why this assessment matters',
+              ),
+            ),
+            Gap.l,
+            const Divider(color: AppTheme.hairline),
+            Gap.m,
+            // Question list
+            for (var i = 0; i < _questions.length; i++) ...[
+              _QuestionCard(
+                index: i,
+                form: _questions[i],
+                canRemove: _questions.length > 1,
+                onRemove: () => _removeQuestion(i),
+              ),
+              Gap.l,
+            ],
+            Center(
+              child: TextButton.icon(
+                onPressed: _addQuestion,
+                icon: const Icon(Icons.add_rounded, size: 17),
+                label: const Text('Add another question'),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: () {
+            final title = _titleCtrl.text.trim();
+            final subject = _subjectCtrl.text.trim();
+            if (title.isEmpty) {
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(const SnackBar(content: Text('Enter a title for the assessment.')));
+              return;
+            }
+            if (subject.isEmpty) {
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(const SnackBar(content: Text('Enter a subject.')));
+              return;
+            }
+
+            final questionsOut = <Map<String, dynamic>>[];
+            for (var i = 0; i < _questions.length; i++) {
+              final q = _questions[i];
+              final text = q.textCtrl.text.trim();
+              if (text.isEmpty) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(SnackBar(content: Text('Question ${i + 1} has no text.')));
+                return;
+              }
+
+              final options = [
+                q.optionCtrl1.text.trim(),
+                q.optionCtrl2.text.trim(),
+                q.optionCtrl3.text.trim(),
+                q.optionCtrl4.text.trim(),
+              ];
+              if (options.any((o) => o.isEmpty)) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(SnackBar(content: Text('Question ${i + 1} has an empty option.')));
+                return;
+              }
+
+              if (q.selectedCorrect < 0 || q.selectedCorrect >= 4) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(SnackBar(content: Text('Question ${i + 1} needs a correct answer selected.')));
+                return;
+              }
+
+              questionsOut.add({
+                'text': text,
+                'options': options,
+                'correct_index': q.selectedCorrect,
+                'topic': q.topicCtrl.text.trim().isEmpty ? 'General' : q.topicCtrl.text.trim(),
+                'difficulty': q.difficulty,
+              });
+            }
+
+            Navigator.of(context).pop(_UploadOptions(
+              title: title,
+              subject: subject.isEmpty ? 'Mixed' : subject,
+              questions: questionsOut,
+              timeLimitMinutes: _timeLimit,
+              rationale: _rationaleCtrl.text.trim().isEmpty ? null : _rationaleCtrl.text.trim(),
+            ));
+          },
+          child: const Text('Upload'),
+        ),
+      ],
+    );
+  }
+}
+
+class _QuestionForm {
+  _QuestionForm() {
+    optionCtrl1.text = '';
+    optionCtrl2.text = '';
+    optionCtrl3.text = '';
+    optionCtrl4.text = '';
+  }
+
+  final textCtrl = TextEditingController();
+  final topicCtrl = TextEditingController();
+  final optionCtrl1 = TextEditingController();
+  final optionCtrl2 = TextEditingController();
+  final optionCtrl3 = TextEditingController();
+  final optionCtrl4 = TextEditingController();
+  int selectedCorrect = -1;
+  String difficulty = 'medium';
+
+  void dispose() {
+    textCtrl.dispose();
+    topicCtrl.dispose();
+    optionCtrl1.dispose();
+    optionCtrl2.dispose();
+    optionCtrl3.dispose();
+    optionCtrl4.dispose();
+  }
+}
+
+class _QuestionCard extends StatelessWidget {
+  const _QuestionCard({
+    required this.index,
+    required this.form,
+    required this.canRemove,
+    required this.onRemove,
+  });
+
+  final int index;
+  final _QuestionForm form;
+  final bool canRemove;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('Question ${index + 1}', style: text.titleSmall),
+              const Spacer(),
+              Text(form.difficulty.toUpperCase(),
+                  style: text.labelSmall?.copyWith(color: AppTheme.inkFaint)),
+              if (canRemove) ...[
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: onRemove,
+                  child: const Icon(Icons.close_rounded, size: 18, color: AppTheme.critical),
+                ),
+              ],
+            ],
+          ),
+          Gap.m,
+          TextField(
+            controller: form.textCtrl,
+            maxLines: 2,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              labelText: 'Question text',
+              hintText: 'What is the capital of France?',
+            ),
+          ),
+          Gap.m,
+          TextField(
+            controller: form.topicCtrl,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Topic (optional)',
+              hintText: 'Geography',
+            ),
+          ),
+          Gap.m,
+          Text('Options', style: text.labelLarge),
+          Gap.s,
+          for (var i = 0; i < 4; i++) ...[
+            if (i > 0) Gap.s,
+            _OptionField(
+              letter: String.fromCharCode(65 + i),
+              controller: [form.optionCtrl1, form.optionCtrl2, form.optionCtrl3, form.optionCtrl4][i],
+              isCorrect: form.selectedCorrect == i,
+              onSelectCorrect: () => form.selectedCorrect = i,
+            ),
+          ],
+          Gap.m,
+          Text('Difficulty', style: text.labelLarge),
+          Gap.s,
+          Wrap(
+            spacing: 6,
+            children: ['easy', 'medium', 'hard'].map((d) {
+              return ChoiceChip(
+                label: Text(d[0].toUpperCase() + d.substring(1)),
+                selected: form.difficulty == d,
+                onSelected: (_) => form.difficulty = d,
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OptionField extends StatelessWidget {
+  const _OptionField({
+    required this.letter,
+    required this.controller,
+    required this.isCorrect,
+    required this.onSelectCorrect,
+  });
+
+  final String letter;
+  final TextEditingController controller;
+  final bool isCorrect;
+  final VoidCallback onSelectCorrect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        GestureDetector(
+          onTap: onSelectCorrect,
+          child: Container(
+            width: 28,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: isCorrect ? AppTheme.good : AppTheme.surface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: isCorrect ? AppTheme.good : AppTheme.hairline,
+                width: isCorrect ? 1.6 : 1,
+              ),
+            ),
+            child: Icon(
+              isCorrect ? Icons.check_rounded : null,
+              size: 16,
+              color: Colors.white,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text('$letter.', style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(width: 6),
+        Expanded(
+          child: TextField(
+            controller: controller,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(
+              hintText: 'Option $letter',
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _PaperResultDialog extends StatelessWidget {
   const _PaperResultDialog(this.result);
 

@@ -2,10 +2,9 @@
 Centralised configuration for the Mindrion backend.
 
 Every tunable lives here and is driven by environment variables so that the
-same codebase runs unchanged on a laptop (heuristic engine), on a GPU box
-(local Gemma 4 via Ollama) and in the cloud (Google AI Studio).
+same codebase runs unchanged on a laptop (heuristic engine) or with an
+OpenRouter-hosted model.
 """
-
 from __future__ import annotations
 
 import os
@@ -20,8 +19,7 @@ PROJECT_ROOT = BACKEND_DIR.parent
 
 load_dotenv(BACKEND_DIR / ".env")
 
-LLMProviderName = Literal["ollama", "google", "heuristic"]
-
+LLMProviderName = Literal["openrouter", "heuristic"]
 
 class Settings:
     """Runtime settings. Read once at import, exposed via `get_settings()`."""
@@ -47,38 +45,22 @@ class Settings:
         )
 
         # ---------- LLM ----------
-        # "ollama"    -> local Gemma 4 through the Ollama runtime (GPU machine)
-        # "google"    -> Gemma 4 through Google AI Studio
-        # "heuristic" -> no model required; deterministic data-driven engine
+        # "openrouter" -> Gemma 4 through OpenRouter (no GPU required)
+        # "heuristic"  -> no model required; deterministic data-driven engine
         self.llm_provider: LLMProviderName = os.getenv(
             "LLM_PROVIDER", "heuristic"
         ).lower()  # type: ignore[assignment]
 
-        # Ollama / local Gemma
-        self.ollama_host: str = os.getenv(
-            "OLLAMA_HOST", "http://127.0.0.1:11434"
-        ).rstrip("/")
-        # `mindrion` is the locally registered model built from a Gemma base
-        # model by scripts/setup_gemma.py. A base tag can still be supplied for
-        # development, but production should use the tuned model.
-        self.gemma_model: str = os.getenv("GEMMA_MODEL", "mindrion")
-        # Gemma 4 supports a configurable thinking mode. Off by default because
-        # tutoring responses need to be fast; turn on for hard reasoning tasks.
-        self.gemma_thinking: bool = _bool("GEMMA_THINKING", False)
-        self.gemma_num_ctx: int = _int("GEMMA_NUM_CTX", 4096)
-        self.gemma_keep_alive: str = os.getenv("GEMMA_KEEP_ALIVE", "30m")
-
-        # Google AI Studio
-        self.google_api_key: str = os.getenv("GOOGLE_API_KEY", "")
-        self.google_model: str = os.getenv("GOOGLE_MODEL", "gemma-4-12b-it")
+        # OpenRouter
+        self.openrouter_model: str = os.getenv(
+            "OPENROUTER_MODEL", "google/gemma-4-31b-it"
+        )
 
         # Shared generation knobs
         self.llm_temperature: float = _float("LLM_TEMPERATURE", 0.7)
         self.llm_max_tokens: int = _int("LLM_MAX_TOKENS", 2048)
-        # One bounded local inference attempt. The Flutter client waits 150
-        # seconds, giving a warm 12B local model time to produce compact JSON.
         self.llm_timeout_seconds: float = _float("LLM_TIMEOUT_SECONDS", 120.0)
-        self.llm_max_retries: int = _int("LLM_MAX_RETRIES", 0)
+        self.llm_max_retries: int = _int("LLM_MAX_RETRIES", 2)
         # If the model is unreachable or returns garbage, silently fall back to
         # the deterministic engine so a demo never dies on a cold model.
         self.llm_fallback_to_heuristic: bool = _bool("LLM_FALLBACK_TO_HEURISTIC", True)
@@ -113,10 +95,8 @@ class Settings:
             "version": self.version,
             "llm_provider": self.llm_provider,
             "llm_model": (
-                self.gemma_model
-                if self.llm_provider == "ollama"
-                else self.google_model
-                if self.llm_provider == "google"
+                self.openrouter_model
+                if self.llm_provider == "openrouter"
                 else "deterministic-engine"
             ),
             "supabase_configured": self.supabase_ready,

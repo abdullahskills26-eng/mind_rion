@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -70,6 +71,11 @@ class StudentHome extends ConsumerWidget {
       Reveal(
         delay: const Duration(milliseconds: 120),
         child: _Stats(d),
+      ),
+      Gap.xl,
+      Reveal(
+        delay: const Duration(milliseconds: 160),
+        child: const _MyClassesSection(),
       ),
       Gap.xl,
       if (d.misconceptions.isNotEmpty) ...[
@@ -497,6 +503,330 @@ class _QuickActions extends ConsumerWidget {
               ),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// My Classes — enrolled classes with leave button, plus a join-class button.
+// ---------------------------------------------------------------------------
+
+class _MyClassesSection extends ConsumerWidget {
+  const _MyClassesSection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final classesAsync = ref.watch(classesProvider);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: SectionHeader(
+                'My Classes',
+                subtitle: 'Classes you are enrolled in.',
+              ),
+            ),
+            TextButton.icon(
+              icon: const Icon(Icons.add_rounded, size: 17),
+              label: const Text('Join Class'),
+              onPressed: () => _showJoinDialog(context, ref),
+            ),
+          ],
+        ),
+        classesAsync.when(
+          loading: () => const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Loading(message: 'Loading classes…'),
+          ),
+          error: (e, _) => HonestNote(
+            'Could not load your classes. Pull to refresh.\n$e',
+            title: 'Classes unavailable',
+          ),
+          data: (classes) {
+            if (classes.isEmpty) {
+              return const HonestNote(
+                'You have not joined any class yet. Tap "Join Class" and enter the code your teacher shared.',
+                title: 'No classes yet',
+              );
+            }
+            return Column(
+              children: [
+                for (final c in classes) ...[
+                  _ClassTile(c),
+                  Gap.s,
+                ],
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showJoinDialog(BuildContext context, WidgetRef ref) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _JoinClassDialog(ref: ref),
+    );
+  }
+}
+
+class _ClassTile extends ConsumerStatefulWidget {
+  const _ClassTile(this.classData);
+  final Map<String, dynamic> classData;
+
+  @override
+  ConsumerState<_ClassTile> createState() => _ClassTileState();
+}
+
+class _ClassTileState extends ConsumerState<_ClassTile> {
+  bool _leaving = false;
+
+  Future<void> _leave() async {
+    final id = widget.classData['id'] as String?;
+    if (id == null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: AppTheme.card,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Leave class?'),
+        content: Text(
+          'You will no longer have access to class assessments for '
+          '"${widget.classData['name'] ?? 'this class'}".',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text('Leave',
+                style: TextStyle(color: AppTheme.critical)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _leaving = true);
+    try {
+      await ref.read(studentActionsProvider).leaveClass(id);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not leave class: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _leaving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.classData['name'] as String? ?? 'Class';
+    final subject = widget.classData['subject'] as String? ?? '';
+    final grade = widget.classData['grade_level'] as String? ?? '';
+    final joinCode = widget.classData['join_code'] as String? ?? '';
+    final subtitle = [subject, grade].where((s) => s.isNotEmpty).join(' · ');
+
+    return Panel(
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: AppTheme.student.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.school_rounded,
+                size: 18, color: AppTheme.student),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name,
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700)),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(subtitle,
+                      style: Theme.of(context).textTheme.bodySmall),
+                ],
+                if (joinCode.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  GestureDetector(
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: joinCode));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Code "$joinCode" copied'),
+                          duration: const Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                    child: Text(
+                      joinCode,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: AppTheme.student,
+                            letterSpacing: 1.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (_leaving)
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else
+            IconButton(
+              onPressed: _leave,
+              icon: const Icon(Icons.exit_to_app_rounded, size: 18),
+              tooltip: 'Leave class',
+              color: AppTheme.inkSoft,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Join Class Dialog
+// ---------------------------------------------------------------------------
+
+class _JoinClassDialog extends ConsumerStatefulWidget {
+  const _JoinClassDialog({required this.ref});
+  final WidgetRef ref;
+
+  @override
+  ConsumerState<_JoinClassDialog> createState() => _JoinClassDialogState();
+}
+
+class _JoinClassDialogState extends ConsumerState<_JoinClassDialog> {
+  final _controller = TextEditingController();
+  final _formKey = GlobalKey<FormState>();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _join() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final code = _controller.text.trim().toUpperCase();
+      final result = await widget.ref.read(studentActionsProvider).joinClass(code);
+      if (!mounted) return;
+      final className =
+          (result['class'] as Map?)?['name'] as String? ?? 'class';
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Joined $className successfully!')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  String? _validateCode(String? v) {
+    if (v == null || v.trim().isEmpty) return 'Enter the join code';
+    if (v.trim().length < 3) return 'Code is too short';
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.card,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: const Text('Join a class'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Enter the join code your teacher shared (e.g. PHY-7K2Q).',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            Gap.l,
+            TextFormField(
+              controller: _controller,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              validator: _validateCode,
+              onFieldSubmitted: (_) => _join(),
+              decoration: const InputDecoration(
+                labelText: 'Join code',
+                hintText: 'e.g. PHY-7K2Q',
+              ),
+            ),
+            if (_error != null) ...[
+              Gap.m,
+              Text(
+                _error!,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: AppTheme.critical),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: _busy ? null : _join,
+          child: _busy
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Text('Join'),
         ),
       ],
     );

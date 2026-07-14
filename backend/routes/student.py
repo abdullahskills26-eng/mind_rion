@@ -56,6 +56,7 @@ router = APIRouter()
 
 @router.get("/dashboard", response_model=StudentDashboardOut)
 async def dashboard(user: AuthUser = Depends(require_student)) -> StudentDashboardOut:
+    import asyncio
     context = await twin.load_context(user.id)
     profile = await user_repo.get(user.id)
 
@@ -64,18 +65,19 @@ async def dashboard(user: AuthUser = Depends(require_student)) -> StudentDashboa
     except SupabaseError:
         snapshot = {}
 
-    wellbeing = await psychologist.run(
-        sessions=context.sessions,
-        attempts=context.attempts,
-        dna=context.dna,
-        student_name=user.name or "You",
-    )
-
-    nudge = await motivation.run(
-        name=(user.name or "You").split()[0],
-        sessions=context.sessions[:14],
-        attempts=context.attempts[:7],
-        events=[],
+    wellbeing, nudge = await asyncio.gather(
+        psychologist.run(
+            sessions=context.sessions,
+            attempts=context.attempts,
+            dna=context.dna,
+            student_name=user.name or "You",
+        ),
+        motivation.run(
+            name=(user.name or "You").split()[0],
+            sessions=context.sessions[:14],
+            attempts=context.attempts[:7],
+            events=[],
+        ),
     )
 
     active_paper = None

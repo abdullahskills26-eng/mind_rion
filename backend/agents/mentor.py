@@ -15,13 +15,27 @@ These two are the agents that most need a real model. Without one:
 from __future__ import annotations
 
 import base64
+import logging
 from typing import Any, Optional
 
+from core.config import settings
 from db.repositories.learning_repo import question_repo
 from llm import prompts
 from llm.base import LLMUnavailable
+from llm.registry import get_llm
 
 from agents.base import GenerativeAgent
+
+logger = logging.getLogger(__name__)
+
+
+async def _model_available() -> bool:
+    """Check if the LLM provider reports a real model that is installed."""
+    try:
+        health = await get_llm().health()
+        return bool(health.get("reachable") and health.get("model_installed"))
+    except Exception:
+        return False
 
 
 class MentorAgent(GenerativeAgent):
@@ -84,7 +98,7 @@ class MentorAgent(GenerativeAgent):
         misconceptions: list[dict[str, Any]],
         mastery: float | None,
     ) -> dict[str, Any]:
-        """No model: give them what we genuinely have, and admit what we do not."""
+        """No model response: give them what we genuinely have, and admit what we do not."""
         practice = await question_repo.by_topics(
             subject=subject or None, topics=[concept], limit=3
         )
@@ -103,6 +117,19 @@ class MentorAgent(GenerativeAgent):
             else f"{concept} has not been assessed yet."
         )
 
+        # Check if the model is actually installed — if so, the fallback was a timeout, not missing model.
+        model_ok = await _model_available()
+
+        note = (
+            "Gemma 4 is warming up — the first inference can take a minute as the model loads. "
+            "Here is what I know about you on this concept while you wait."
+            if model_ok
+            else (
+                "No language model is configured. Set LLM_PROVIDER=ollama in backend/.env "
+                "and ensure Ollama is running with gemma4:12b installed."
+            )
+        )
+
         return {
             "concept": concept,
             "hook": "",
@@ -119,12 +146,7 @@ class MentorAgent(GenerativeAgent):
                 for q in practice
             ],
             "generated_by": "engine",
-            "note": (
-                "No language model is connected, so I cannot write you a fresh explanation — "
-                "and I will not fake one. Here is what I do know about you on this concept, "
-                "plus real practice questions. Connect Gemma 4 (LLM_PROVIDER=ollama) for a full "
-                "explanation tailored to how you think."
-            ),
+            "note": note,
         }
 
 
@@ -171,17 +193,25 @@ class ClassroomAgent(GenerativeAgent):
                 "generated_by": self.model_tag,
             }
 
+        # Check if the model is actually installed
+        model_ok = await _model_available()
+        note = (
+            "Gemma 4 is warming up — the first request can take a minute. "
+            "Please try your classroom request again in a few moments."
+            if model_ok
+            else (
+                "The AI Classroom needs a language model to run. "
+                "Set LLM_PROVIDER=ollama and ensure Ollama is running with gemma4:12b installed."
+            )
+        )
+
         return {
             "topic": topic,
             "turns": [],
             "mini_quiz": [],
             "takeaway": "",
             "generated_by": "engine",
-            "note": (
-                "The AI Classroom needs a language model to run — there is no honest way to "
-                "simulate a lesson without one. Set LLM_PROVIDER=ollama and run "
-                "`ollama serve` to bring Gemma 4 online."
-            ),
+            "note": note,
         }
 
 

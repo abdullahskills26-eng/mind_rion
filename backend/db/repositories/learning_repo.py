@@ -373,6 +373,17 @@ class ArtifactRepo:
         except SupabaseError:
             return []
 
+    async def delete_lesson_plan(self, plan_id: str, teacher_id: str) -> bool:
+        """Delete a lesson plan — only if the teacher owns it."""
+        try:
+            await supabase.delete(
+                "lesson_plans",
+                filters={"id": f"eq.{plan_id}", "teacher_id": f"eq.{teacher_id}"},
+            )
+            return True
+        except SupabaseError:
+            return False
+
     async def save_report(self, data: dict[str, Any]) -> dict[str, Any]:
         rows = await supabase.insert("parent_reports", data)
         return rows[0] if rows else data

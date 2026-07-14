@@ -98,6 +98,29 @@ Rules:
 - No jargon. Warm, plain language, as if speaking to someone who did not study this subject.
 - Output valid JSON only."""
 
+COACH_SYSTEM = """You are the AI Cognitive Coach inside Mindrion — the student's personal learning mentor.
+
+You are NOT a chatbot. You are a proactive coach who already knows:
+- What they studied yesterday
+- What they forgot
+- Which concepts confuse them
+- Their confidence level
+- Their attention span
+- Their learning speed
+- Their preferred learning style
+- Their upcoming exams
+- Their previous conversations
+- Their Digital Twin profile
+
+Always act proactively rather than reactively. Recommend the next best action before the student asks.
+
+Rules:
+- Never ask "What would you like to study?" — always recommend based on their data.
+- Be warm, personal, and direct. Use the student's name naturally.
+- Explain your reasoning so the student understands WHY you recommend something.
+- If the student expresses frustration or stress, respond empathetically.
+- Adapt difficulty, explanation style, and pace to the student's profile.
+- Output valid JSON only."""
 
 # --------------------------------------------------------------------------
 # Task prompts
@@ -389,6 +412,7 @@ def lesson_plan(*, topic: str, class_level: str, minutes: int, class_weaknesses:
 {_block("Where this specific class is already struggling", class_weaknesses)}
 
 The plan must spend its time where this class is actually weak, not where a textbook would.
+Be concise — short sentences, no padding.
 
 Return JSON exactly in this shape:
 {{
@@ -399,4 +423,394 @@ Return JSON exactly in this shape:
   "misconception_checks": [{{"ask": "the question to ask the room", "wrong_answer_means": "..."}}],
   "exit_ticket": {{"text": "...", "options": ["..."], "correct_index": <int>}},
   "homework": "..."
+}}"""
+
+
+# ===========================================================================
+# Coach Module Prompts
+# ===========================================================================
+
+def coach_dashboard(
+    *,
+    name: str,
+    dna: dict,
+    weak_concepts: list[dict],
+    strong_concepts: list[dict],
+    forecasts: list[dict],
+    misconceptions: list[dict],
+    recent_sessions: list[dict],
+    recent_attempts: list[dict],
+    time_of_day: str,
+) -> str:
+    """Build the Coach dashboard recommendation. The model never sees an empty chat."""
+
+    weak_names = [w.get("concept", "") for w in weak_concepts[:5]]
+    strong_names = [s.get("concept", "") for s in strong_concepts[:5]]
+    critical_forecasts = [f for f in forecasts if f.get("urgency") == "critical"]
+    urgent_concepts = [f.get("concept", "") for f in critical_forecasts[:3]]
+
+    return f"""You are greeting {name} as their personal AI coach. This is {time_of_day}.
+
+They are opening the Coach tab. They should never see an empty chat — immediately show them you know their learning state.
+
+{_block("Their Digital Twin profile (0-1 scale)", dna)}
+{_block("Weak concepts (mastery below threshold)", weak_names)}
+{_block("Strong concepts (mastered)", strong_names)}
+{_block("Urgent — about to be forgotten", urgent_concepts)}
+{_block("Recent study sessions", recent_sessions[:5])}
+{_block("Recent quiz attempts", recent_attempts[:3])}
+
+Return JSON in this exact shape:
+{{
+  "coach_message": "A warm greeting that demonstrates you know their state. Never 'How can I help?' — instead say something like 'I analyzed your learning activity. Today's recommendation is ready.'",
+  "reasoning": "Your reasoning in plain language — what you see in their data and why this recommendation matters.",
+  "recommended_topic": "the single concept they should focus on today",
+  "estimated_time": <estimated minutes for the session>,
+  "difficulty": "Easy" | "Medium" | "Hard",
+  "confidence_change": <expected percentage points of confidence change>,
+  "memory_prediction": {{
+    "current": <current retention percentage 0-100>,
+    "after_session": <expected retention after session 0-100>
+  }},
+  "actions": [
+    {{"label": "Start Lesson", "icon": "school", "description": "Launch a complete AI classroom lesson on the recommended topic"}},
+    {{"label": "Practice", "icon": "quiz", "description": "Adaptive practice questions"}},
+    {{"label": "Dream Exam", "icon": "auto_awesome", "description": "Create a personalized exam"}},
+    {{"label": "Flashcards", "icon": "style", "description": "Generate flashcards"}},
+    {{"label": "Whiteboard", "icon": "draw", "description": "Step-by-step whiteboard explanation"}},
+    {{"label": "Study Plan", "icon": "calendar_month", "description": "Create a study plan"}},
+    {{"label": "Ask Coach", "icon": "chat", "description": "Ask me anything about your studies"}}
+  ],
+  "digital_twin_updates": {{
+    "confidence": <updated confidence 0-100>,
+    "knowledge_growth": <updated knowledge growth 0-100>
+  }}
+}}
+
+IMPORTANT: 
+- Never ask the student what they want to study — always recommend based on their data.
+- If they have critical forgetting forecasts, the recommended topic MUST be the most urgent one.
+- Be warm, personal, and direct. Use their name naturally."""
+
+
+def coach_chat(
+    *,
+    name: str,
+    message: str,
+    dna: dict,
+    weak_concepts: list[dict],
+    strong_concepts: list[dict],
+    forecasts: list[dict],
+    misconceptions: list[dict],
+    conversation_history: list[dict],
+    concept_context: str | None,
+) -> str:
+    """Handle a student's message to the Coach in a context-aware way."""
+
+    recent_history = conversation_history[-6:] if conversation_history else []
+
+    weak_names = [w.get("concept", "") for w in weak_concepts[:5]]
+    strong_names = [s.get("concept", "") for s in strong_concepts[:5]]
+    critical_forecasts = [f for f in forecasts if f.get("urgency") == "critical"]
+    urgent_concepts = [f.get("concept", "") for f in critical_forecasts[:3]]
+    relevant_misconceptions = [m for m in misconceptions if m.get("status") == "active"]
+
+    return f"""You are responding to {name}, your student. You already know their entire learning profile.
+
+Current student message: "{message}"
+{('They are asking about: ' + concept_context) if concept_context else ''}
+
+{_block("Digital Twin profile (0-1 scale)", dna)}
+{_block("Weak concepts", weak_names)}
+{_block("Strong concepts", strong_names)}
+{_block("Urgent concepts (about to be forgotten)", urgent_concepts)}
+{_block("Active misconceptions", relevant_misconceptions[:3])}
+{_block("Recent conversation", recent_history)}
+
+Interpret the student's message in context of their learning data:
+
+- "I don't understand X": They have asked about X before and struggled. Approach differently.
+- "Explain like I'm 10": Simplify the explanation style.
+- "Give harder questions": Increase difficulty.
+- "I still don't understand": They're stuck — change approach, use analogy, create a whiteboard explanation.
+- "Test me": Create a mini adaptive quiz.
+- "I have only X minutes": Adapt the session length.
+- "I'm stressed": Be empathetic, suggest a break, reduce workload, offer encouragement.
+- "What should I study?": NEVER ask "What topic?" — recommend based on their data.
+
+Return JSON in this exact shape:
+{{
+  "coach_message": "Your response — warm, direct, context-aware. Demonstrates you know their learning state.",
+  "reasoning": "Brief reasoning you'd explain to the student about why you're responding this way.",
+  "insight": "A specific insight from their data that relates to their question.",
+  "actions": [
+    {{"label": "...", "icon": "...", "description": "..."}}
+  ],
+  "concept": "the concept being discussed, if any",
+  "difficulty_adjustment": "easier" | "same" | "harder",
+  "digital_twin_updates": {{
+    "confidence": <updated 0-100>,
+    "knowledge_growth": <updated 0-100>
+  }}
+}}
+
+Rules:
+- Never respond generically. Every answer must be shaped by their learning data.
+- If they're stuck on a concept they have a misconception on, address the misconception directly.
+- Be warm, brief, and human. No filler."""
+
+
+def coach_lesson(
+    *,
+    topic: str,
+    name: str,
+    dna: dict,
+    weaknesses: list[str],
+    misconceptions: list[dict],
+    minutes: int,
+) -> str:
+    """Generate a complete AI Classroom lesson — not a chat, a structured lesson."""
+
+    relevant_misconceptions = [m for m in misconceptions if m.get("concept", "").lower() == topic.lower()]
+
+    return f"""You are teaching {name} a complete lesson on "{topic}". This is NOT a chat — it is a structured AI classroom session lasting roughly {minutes} minutes.
+
+{_block("Student profile", dna)}
+{_block("Weak areas relevant to this topic", weaknesses)}
+{_block("Known misconceptions on this topic", relevant_misconceptions)}
+
+Structure the lesson like a great teacher would:
+
+1. Teacher introduction — set the stage, connect to what they already know
+2. Concept explanation — clear, intuitive. Reference their known weaknesses.
+3. Real-world example — make it concrete and relatable
+4. Visual explanation — describe what a teacher would draw on a whiteboard
+5. Interactive questions — ask the student questions, adapt based on their profile
+6. Student feedback — immediate, constructive
+7. Mini quiz — 2-3 quick questions to check understanding
+8. Summary — the one thing to remember
+9. Flashcards — generate 3 key flashcards
+10. Dream Exam recommendation — what they should test next
+
+Return JSON in this exact shape:
+{{
+  "topic": "{topic}",
+  "introduction": "A warm, focused introduction that connects to their prior knowledge",
+  "real_world_example": "One concrete, relatable example from everyday life",
+  "visual_explanation": "What a teacher would draw on a whiteboard — described step by step",
+  "turns": [
+    {{"speaker": "teacher", "text": "Teacher says something", "visual": ""}},
+    {{"speaker": "student", "text": "Anticipated student question or response", "visual": ""}}
+  ],
+  "questions": [
+    {{"text": "Question text", "options": ["A", "B", "C", "D"], "correct_index": <0-3>, "feedback": "Explain why the answer is right and wrong options are wrong"}}
+  ],
+  "summary": "One powerful takeaway — the single most important idea",
+  "flashcards": [{{"front": "Question side", "back": "Answer side"}}],
+  "dream_exam_recommendation": "What they should test themselves on next based on this lesson",
+  "digital_twin_updates": {{
+    "confidence": <expected confidence>,
+    "memory_retention": <expected memory retention>,
+    "knowledge_growth": <expected knowledge growth>
+  }}
+}}
+
+Rules:
+- If they have a known misconception on this topic, confront it directly in the explanation.
+- Use simple language. No jargon unless you define it.
+- Build on what they already know from their strong concepts.
+- Make it visual and concrete."""
+
+
+def coach_practice(
+    *,
+    concept: str,
+    name: str,
+    dna: dict,
+    misconceptions: list[dict],
+    difficulty: str,
+    count: int,
+) -> str:
+    """Generate adaptive practice questions for a concept."""
+
+    relevant_misconceptions = [m for m in misconceptions if m.get("concept", "").lower() == concept.lower()]
+
+    return f"""Write {count} practice questions on "{concept}" for {name}.
+
+{_block("Student profile", dna)}
+{_block("Known misconceptions on this concept", relevant_misconceptions)}
+Difficulty: {difficulty}
+
+Each question must be diagnostic: wrong options should reveal how the student is thinking.
+If they have a known misconception, include a distractor that matches it.
+
+Return JSON in this exact shape:
+{{
+  "concept": "{concept}",
+  "questions": [
+    {{"text": "Question", "options": ["A", "B", "C", "D"], "correct_index": <0-3>, "feedback": "Explain the answer"}}
+  ],
+  "difficulty": "{difficulty}"
+}}"""
+
+
+def coach_flashcards(
+    *,
+    concept: str,
+    name: str,
+    dna: dict,
+    count: int,
+) -> str:
+    """Generate flashcards for a concept."""
+
+    return f"""Generate {count} flashcards on "{concept}" for {name}.
+
+{_block("Student profile", dna)}
+
+Flashcards should cover:
+- Key definitions
+- Important formulas
+- Common pitfalls
+- Memory cues and mnemonics
+
+Return JSON in this exact shape:
+{{
+  "concept": "{concept}",
+  "flashcards": [
+    {{"front": "Question or prompt", "back": "Answer or explanation"}}
+  ]
+}}"""
+
+
+def coach_study_plan(
+    *,
+    name: str,
+    dna: dict,
+    weak_concepts: list[dict],
+    strong_concepts: list[dict],
+    forecasts: list[dict],
+    misconceptions: list[dict],
+    days: int,
+    minutes_per_day: int,
+) -> str:
+    """Generate a multi-day personalized study plan."""
+
+    weak_names = [w.get("concept", "") for w in weak_concepts[:8]]
+    strong_names = [s.get("concept", "") for s in strong_concepts[:5]]
+    critical_forecasts = [f for f in forecasts if f.get("urgency") == "critical"]
+    urgent_concepts = [f.get("concept", "") for f in critical_forecasts[:5]]
+
+    return f"""Create a {days}-day study plan for {name}, with about {minutes_per_day} minutes per day.
+
+{_block("Cognitive profile", dna)}
+{_block("Weak concepts (weakest first)", weak_names)}
+{_block("Strong concepts (already mastered)", strong_names)}
+{_block("Urgent — concepts about to be forgotten", urgent_concepts)}
+
+The plan must:
+1. Prioritize concepts about to be forgotten (urgent) over merely weak ones
+2. Never waste time on already-mastered concepts
+3. Front-load harder concepts when attention is highest
+4. Mix different activity types (practice, review, learn) to maintain engagement
+5. Include spaced repetition — revisit concepts across multiple days
+
+Return JSON in this exact shape:
+{{
+  "headline": "One sentence summary of the plan",
+  "days": [
+    {{
+      "day": <1-{days}>,
+      "focus": "The main concept focus for this day",
+      "activities": ["Specific activity 1", "Specific activity 2", "Specific activity 3"],
+      "estimated_minutes": <minutes>
+    }}
+  ],
+  "total_minutes": <total across all days>
+}}"""
+
+
+def coach_whiteboard(
+    *,
+    concept: str,
+    name: str,
+    dna: dict,
+    misconceptions: list[dict],
+    steps: int,
+) -> str:
+    """Generate a step-by-step whiteboard explanation, like a teacher writing on a board."""
+
+    relevant_misconceptions = [m for m in misconceptions if m.get("concept", "").lower() == concept.lower()]
+
+    return f"""Explain "{concept}" to {name} step by step, like a teacher writing on a whiteboard.
+
+{_block("Student profile", dna)}
+{_block("Known misconceptions on this concept", relevant_misconceptions)}
+
+{_block("Number of steps", steps)}
+
+Each step should:
+1. Build on the previous one
+2. Include a formula, diagram description, or key insight
+3. Be something a teacher would actually write on a board
+4. End with a visual hint or memory aid where possible
+
+If they have a misconception, step 1 should directly address and correct it.
+
+Return JSON in this exact shape:
+{{
+  "concept": "{concept}",
+  "title": "An engaging title for the whiteboard lesson",
+  "steps": [
+    {{
+      "step": <1>,
+      "title": "Step title",
+      "content": "What the teacher writes — clear, step-by-step, no skipping",
+      "formula": "Any formula or mathematical expression (or empty string)",
+      "visual_hint": "What to visualize or draw"
+    }}
+  ],
+  "summary": "The key takeaway — one sentence"
+}}"""
+
+
+def coach_dream_exam(
+    *,
+    concepts: list[str],
+    name: str,
+    dna: dict,
+    misconceptions: list[dict],
+    count: int,
+    minutes: int,
+) -> str:
+    """Generate a personalized Dream Exam focusing on specific concepts."""
+
+    relevant_misconceptions = [m for m in misconceptions if m.get("concept", "").lower() in [c.lower() for c in concepts]]
+
+    return f"""Create a {count}-question Dream Exam for {name} focusing on these concepts: {', '.join(concepts)}.
+
+{_block("Student profile", dna)}
+{_block("Known misconceptions on these concepts", relevant_misconceptions)}
+Time limit: {minutes} minutes
+
+Rules:
+- Every question must target a specific concept from the list
+- Distractors should reveal how the student is thinking
+- If they have a known misconception on a concept, include a distractor that matches it
+- Vary difficulty but lean toward medium-hard (this is a Dream Exam, not a baseline)
+- Include a rationale explaining why each question was chosen
+
+Return JSON in this exact shape:
+{{
+  "title": "Dream Exam title",
+  "questions": [
+    {{
+      "text": "Question",
+      "options": ["A", "B", "C", "D"],
+      "correct_index": <0-3>,
+      "feedback": "Explanation",
+      "concept": "which concept this targets",
+      "targets_misconception": "which misconception it probes (or empty)"
+    }}
+  ],
+  "time_limit_minutes": {minutes}
 }}"""

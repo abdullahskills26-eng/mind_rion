@@ -15,6 +15,7 @@ The three agents that speak to people rather than about content:
 
 from __future__ import annotations
 
+import logging
 import statistics
 from typing import Any, Optional
 
@@ -23,6 +24,8 @@ from services import wellbeing as wellbeing_service
 from services.wellbeing import WellbeingAssessment
 
 from agents.base import Agent, GenerativeAgent
+
+logger = logging.getLogger(__name__)
 
 
 class PsychologistAgent(GenerativeAgent):
@@ -63,6 +66,7 @@ class PsychologistAgent(GenerativeAgent):
                 profile={k: v for k, v in (dna or {}).items() if isinstance(v, (int, float))},
             ),
             temperature=0.5,
+            timeout=12.0,
         )
 
         result = assessment.to_json()
@@ -103,7 +107,7 @@ class MotivationAgent(GenerativeAgent):
         week = self._week(sessions, attempts, events or [])
 
         generated = await self._ask_json(
-            prompts.motivation_note(name=name, week=week), temperature=0.85, max_tokens=200
+            prompts.motivation_note(name=name, week=week), temperature=0.85, max_tokens=200, timeout=12.0
         )
 
         message = str((generated or {}).get("message") or "").strip()
@@ -310,33 +314,45 @@ class TeacherAgent(Agent):
         minutes: int,
         class_weaknesses: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        # Build the deterministic plan first — it always works.
+        computed = self._computed_lesson_plan(
+            topic=topic,
+            minutes=minutes,
+            class_weaknesses=class_weaknesses,
+        )
+
+        # Try the model; if it returns valid segments, merge and upgrade.
         generated = await self._ask_json(
             prompts.lesson_plan(
                 topic=topic,
                 class_level=class_level,
                 minutes=minutes,
-                class_weaknesses=class_weaknesses[:10],
+                class_weaknesses=class_weaknesses[:3],
             ),
             temperature=0.7,
-            # A focused plan fits comfortably in this budget. Keeping it
-            # compact is important on the local 12B model: an over-large
-            # generation can outlive the mobile request and trigger fallback.
-            max_tokens=800,
+            max_tokens=600,
         )
 
         if generated and generated.get("segments"):
-            return {**generated, "generated_by": self.model_tag}
+            # Model succeeded — use its structure but keep our class_weaknesses.
+            return {
+                "topic": generated.get("topic") or computed["topic"],
+                "objectives": generated.get("objectives") or computed["objectives"],
+                "hook": generated.get("hook") or computed["hook"],
+                "segments": generated["segments"],
+                "misconception_checks": generated.get("misconception_checks") or computed["misconception_checks"],
+                "exit_ticket": generated.get("exit_ticket") or computed["exit_ticket"],
+                "homework": generated.get("homework") or computed["homework"],
+                "generated_by": self.model_tag,
+                "class_weaknesses": class_weaknesses[:10],
+            }
 
-        # A local model can be reachable yet still fail a structured response
-        # (for example, a reasoning model may use its token budget on an
-        # internal ``thought`` field).  A lesson must remain usable in that
-        # case: the class heatmap is real evidence, and can drive a complete,
-        # honest teaching sequence without inventing claims about the class.
-        return self._computed_lesson_plan(
-            topic=topic,
-            minutes=minutes,
-            class_weaknesses=class_weaknesses,
-        )
+        # Return the computed plan directly with no alarmist note.
+        # The computed plan is evidence-based and perfectly valid.
+        # The model note is informational, not an error.
+        computed["badge"] = "engine"
+        computed["generated_by"] = "engine"
+        return computed
 
     @staticmethod
     def _computed_lesson_plan(
@@ -346,13 +362,11 @@ class TeacherAgent(Agent):
         concept = str(primary.get("concept") or topic)
         misconception = str(primary.get("shared_misconception") or "")
         target = (
-            f"{concept}: replace the rule ‘{misconception}’ with a tested method"
+            f"{concept}: replace the rule '{misconception}' with a tested method"
             if misconception
             else f"{concept}: make the underlying method visible and test it"
         )
 
-        # Keep every block positive and make the sequence add up exactly to
-        # the requested lesson length, including short lessons.
         hook_minutes = max(2, round(minutes * 0.10))
         check_minutes = max(3, round(minutes * 0.20))
         practice_minutes = max(4, round(minutes * 0.35))
@@ -368,8 +382,8 @@ class TeacherAgent(Agent):
                 f"Solve a new {concept} problem and justify each step.",
             ],
             "hook": (
-                f"Put up one plausible wrong answer for {concept} and ask: “What rule "
-                "could make this answer seem right?”"
+                f"Put up one plausible wrong answer for {concept} and ask: 'What rule "
+                "could make this answer seem right?'"
             ),
             "segments": [
                 {
@@ -396,8 +410,8 @@ class TeacherAgent(Agent):
                     "minutes": practice_minutes,
                     "title": "Guided practice",
                     "what_teacher_does": (
-                        "Circulate with one probing question: “Which step proves your answer "
-                        "uses the right rule?”"
+                        "Circulate with one probing question: 'Which step proves your answer "
+                        "uses the right rule?'"
                     ),
                     "what_students_do": "Solve two matched examples, compare methods, and correct one error.",
                     "targets_weakness": target,
@@ -417,10 +431,12 @@ class TeacherAgent(Agent):
                     or "The student may be applying a procedure without a secure reason.",
                 }
             ],
-            "exit_ticket": f"Solve one new {concept} problem and name the step that makes your method valid.",
+            "exit_ticket": {
+                "text": f"Solve one new {concept} problem and name the step that makes your method valid.",
+                "options": ["I solved it using the correct method", "I'm not sure which method to use", "I need more practice", "I understand the concept"],
+                "correct_index": 0,
+            },
             "homework": f"Complete two short {concept} problems; for each, write the rule that justifies your first step.",
-            "generated_by": "engine",
-            "note": "Gemma is available but did not return a complete structured plan. This evidence-based plan was generated from the class heatmap.",
             "class_weaknesses": class_weaknesses[:10],
         }
 

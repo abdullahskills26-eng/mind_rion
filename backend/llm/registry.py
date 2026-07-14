@@ -24,8 +24,8 @@ class NoModelProvider(LLMProvider):
     It always raises, which pushes every agent onto its deterministic path. That
     path is not a pile of canned strings -- it computes from the student's real
     quiz history, mastery scores and the question bank. The app is fully usable
-    with zero models installed; Gemma 4 upgrades the reasoning, it doesn't
-    switch the features on.
+    with zero models installed; the OpenRouter model upgrades the reasoning, it
+    doesn't switch the features on.
     """
 
     name = "heuristic"
@@ -45,7 +45,8 @@ class NoModelProvider(LLMProvider):
             "model_installed": True,
             "note": (
                 "Running on the deterministic engine. "
-                "Set LLM_PROVIDER=ollama to bring Gemma 4 online."
+                "Set LLM_PROVIDER=openrouter and OPENROUTER_API_KEY to bring "
+                "Gemma 4 online."
             ),
         }
 
@@ -53,17 +54,11 @@ class NoModelProvider(LLMProvider):
 def build_provider(name: str | None = None) -> LLMProvider:
     choice = (name or settings.llm_provider or "heuristic").lower()
 
-    if choice == "ollama":
-        from llm.ollama_provider import OllamaProvider
+    if choice == "openrouter":
+        from llm.openrouter_provider import OpenRouterProvider
 
-        logger.info("LLM provider: Ollama (%s)", settings.gemma_model)
-        return OllamaProvider()
-
-    if choice == "google":
-        from llm.google_provider import GoogleAIProvider
-
-        logger.info("LLM provider: Google AI Studio (%s)", settings.google_model)
-        return GoogleAIProvider()
+        logger.info("LLM provider: OpenRouter (%s)", settings.openrouter_model)
+        return OpenRouterProvider()
 
     if choice != "heuristic":
         logger.warning("Unknown LLM_PROVIDER '%s'; falling back to heuristic", choice)

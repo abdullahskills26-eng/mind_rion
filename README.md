@@ -80,31 +80,41 @@ with three emails to see all three.
 
 ---
 
-## Gemma 4
+## OpenRouter
 
-The app is fully functional **with no model installed**. To bring Gemma 4 online:
+The app is fully functional **with no model installed**. To bring the model online:
 
-```bash
-python backend/scripts/setup_gemma.py
-```
-
-One command, identical on Windows / macOS / Linux. It installs Ollama, detects
-your VRAM, picks the Gemma 4 size that fits, pulls it, registers the tuned
-`mindrion` model, sends a real prompt through it, and writes `LLM_PROVIDER=ollama`
-into `.env`. **Nothing downloads until you run it** — clone onto the GPU box and
-run it there. See [gemma/README.md](gemma/README.md).
+1. Get an API key from [OpenRouter](https://openrouter.ai/keys)
+2. Set it in your environment:
 
 ```bash
-python backend/scripts/setup_gemma.py --check   # report only, downloads nothing
-curl localhost:8000/health/model                # is it up? if not, what do I run?
+# Windows (cmd)
+set OPENROUTER_API_KEY=sk-or-v1-your-key-here
+
+# Windows (PowerShell)
+$env:OPENROUTER_API_KEY="sk-or-v1-your-key-here"
+
+# Or set it permanently
+setx OPENROUTER_API_KEY "sk-or-v1-your-key-here"
 ```
+
+3. Update `backend/.env`:
+
+```env
+LLM_PROVIDER=openrouter
+OPENROUTER_API_KEY=sk-or-v1-your-key-here
+OPENROUTER_MODEL=google/gemma-4-31b-it
+```
+
+The default model is `google/gemma-4-31b-it`. You can change it to any
+[model available on OpenRouter](https://openrouter.ai/models).
 
 ### The two-track design
 
-Every agent tries Gemma first and falls back to a deterministic path:
+Every agent tries the model first and falls back to a deterministic path:
 
 ```
-Gemma 4 reachable?  ──yes──▶  the model writes it
+Model reachable?  ──yes──▶  the model writes it
         │
         no
         ▼
@@ -113,23 +123,18 @@ Gemma 4 reachable?  ──yes──▶  the model writes it
 
 The fallback is **not canned text**. It selects questions from the bank using the
 same weakness-targeting logic, allocates study time by the same algorithm, and
-runs the same Ebbinghaus maths. Turning Gemma on upgrades the *reasoning* — it
+runs the same Ebbinghaus maths. Turning the model on upgrades the *reasoning* — it
 does not switch the features on.
 
-The UI never blurs the line: anything the model wrote carries a **Gemma 4** badge,
+The UI never blurs the line: anything the model wrote carries a **Model** badge,
 anything computed carries an **Engine** badge.
 
-**Swapping runtimes is one line in `.env`:**
+**Switching the model is one line in `.env`:**
 
 ```env
-LLM_PROVIDER=ollama       # local Gemma 4  (the GPU machine)
-LLM_PROVIDER=google       # Gemma 4 via Google AI Studio (no GPU needed)
-LLM_PROVIDER=heuristic    # no model at all
+LLM_PROVIDER=openrouter    # Gemma 4 via OpenRouter (no GPU needed)
+LLM_PROVIDER=heuristic     # no model at all
 ```
-
-Gemma 4 is multimodal, so the AI Whiteboard sends a **photo of handwritten notes
-straight to the model** — no OCR step in front of it flattening the page and
-throwing away the working.
 
 ---
 
@@ -143,8 +148,8 @@ FastAPI  ──  role guards: require_student / require_teacher / require_parent
    │
    ├── agents/     Examiner · Planner · Mentor · Analyst · Psychologist
    │               Motivation · Teacher · Parent
-   │                 each: try Gemma  →  else compute
-   ├── llm/        OllamaProvider │ GoogleAIProvider │ NoModelProvider
+   │                 each: try model  →  else compute
+   ├── llm/        OpenRouterProvider │ NoModelProvider
    │                 (one interface — nothing above this layer knows which)
    ├── services/   the learning science:
    │                 memory · mastery · dna · wellbeing · prediction
@@ -208,15 +213,12 @@ against the projection, and every DNA metric stays inside 0–1.
 ```
 backend/
   core/       config · Supabase JWT verification · role guards
-  llm/        provider interface, Ollama, Google AI, and every prompt
+  llm/        provider interface, OpenRouter, and every prompt
   agents/     the eight agents, each with a computed fallback
   services/   memory · mastery · dna · wellbeing · prediction · twin
   db/         async PostgREST client + repositories
   routes/     auth · student · teacher · parent · notes · system
-  scripts/    setup_gemma.py
   tests/
 supabase/migrations/    0001 identity → 0007 seeded curriculum
-gemma/                  Modelfile + setup docs
 lib/                    app · core · models · providers · widgets
                         features/{auth, student, teacher, parent}
-```

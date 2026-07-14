@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from core.config import settings
 from db.supabase_client import SupabaseError, supabase
 from llm.registry import get_llm, shutdown_llm
-from routes import auth, notes, parent, student, system, teacher
+from routes import auth, coach, notes, parent, student, system, teacher
 
 logging.basicConfig(
     level=logging.DEBUG if settings.debug else logging.INFO,
@@ -55,7 +55,8 @@ async def lifespan(app: FastAPI):
         logger.info(
             "Model: none. Running on the deterministic engine — every feature works, "
             "but the reasoning is computed rather than written. "
-            "Set LLM_PROVIDER=ollama to bring Gemma 4 online."
+            "Set LLM_PROVIDER=openrouter and OPENROUTER_API_KEY to bring "
+            "Gemma 4 online."
         )
     else:
         logger.warning(
@@ -73,8 +74,8 @@ app = FastAPI(
     title="Mindrion API",
     description=(
         "An evolving cognitive model of every student. "
-        "Powered by Gemma 4, with a deterministic engine underneath so no feature "
-        "depends on a model being up."
+        "Powered by Gemma 4 via OpenRouter, with a deterministic engine "
+        "underneath so no feature depends on a model being up."
     ),
     version=settings.version,
     lifespan=lifespan,
@@ -105,6 +106,7 @@ app.include_router(student.router, prefix="/student", tags=["Student"])
 app.include_router(teacher.router, prefix="/teacher", tags=["Teacher"])
 app.include_router(parent.router, prefix="/parent", tags=["Parent"])
 app.include_router(notes.router, prefix="/student/notes", tags=["Student"])
+app.include_router(coach.router, prefix="/coach", tags=["Coach"])
 
 
 @app.get("/", tags=["System"])

@@ -18,7 +18,6 @@ class SignUpRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     password: str = Field(min_length=6, max_length=128)
-    # The whole point of the three dashboards: the user declares who they are.
     role: Role = "student"
     grade_level: Optional[str] = None
     school: Optional[str] = None
@@ -68,7 +67,6 @@ class QuestionOut(BaseModel):
     subject: Optional[str] = None
     topic: str = "General"
     difficulty: str = "medium"
-    # correct_index is deliberately NOT sent to the client before submission.
 
 
 class PaperOut(BaseModel):
@@ -80,7 +78,6 @@ class PaperOut(BaseModel):
     time_limit_minutes: int
     generated_by: str
     badge: Literal["gemma", "engine"] = "engine"
-    # Why these questions and not others. Personalisation the student can audit.
     rationale: str = ""
 
 
@@ -113,7 +110,6 @@ class GradedQuestionOut(BaseModel):
     is_correct: bool
     chosen_option: str = ""
     correct_option: str = ""
-    # What picking THAT option says about how they were thinking.
     diagnosis: str = ""
     explanation: str = ""
 
@@ -149,8 +145,6 @@ class LearningDNAOut(BaseModel):
 
     learning_style: str = "unknown"
     peak_hour: Optional[int] = None
-    # How much evidence stands behind the numbers above. Shown in the UI so a
-    # one-quiz profile is never mistaken for a measured one.
     data_points: int = 0
     confidence_in_model: float = 0.0
     narrative: Optional[str] = None
@@ -199,7 +193,6 @@ class PlanBlockOut(BaseModel):
 class PlanOut(BaseModel):
     id: Optional[str] = None
     headline: str
-    # The list that makes this different from every other study planner.
     skip: list[dict[str, str]] = []
     blocks: list[PlanBlockOut]
     total_minutes: int
@@ -231,6 +224,174 @@ class ClassroomRequest(BaseModel):
 class PredictionRequest(BaseModel):
     days_until_exam: int = Field(default=30, ge=1, le=365)
     daily_minutes: int = Field(default=30, ge=0, le=480)
+
+
+# ===========================================================================
+# Coach Module — new structured schemas
+# ===========================================================================
+
+
+class CoachMemoryPrediction(BaseModel):
+    current: float
+    after_session: float
+
+
+class CoachActionItem(BaseModel):
+    label: str
+    icon: str = ""
+    description: str = ""
+
+
+class CoachDashboardResponse(BaseModel):
+    """Complete structured response for the Coach dashboard."""
+    coach_message: str = ""
+    reasoning: str = ""
+    recommended_topic: str = ""
+    estimated_time: int = 0
+    difficulty: str = "Medium"
+    confidence_change: int = 0
+    memory_prediction: Optional[CoachMemoryPrediction] = None
+    actions: list[CoachActionItem] = []
+    digital_twin_updates: dict[str, Any] = {}
+    generated_by: str = "engine"
+    note: str = ""
+
+
+class CoachChatRequest(BaseModel):
+    message: str = Field(min_length=1)
+    concept: Optional[str] = None
+
+
+class CoachChatResponse(BaseModel):
+    coach_message: str
+    reasoning: str = ""
+    insight: str = ""
+    actions: list[CoachActionItem] = []
+    concept: Optional[str] = None
+    difficulty_adjustment: str = "same"
+    digital_twin_updates: dict[str, Any] = {}
+    generated_by: str = "engine"
+    note: str = ""
+
+
+class CoachStartLessonRequest(BaseModel):
+    topic: str = Field(min_length=1)
+    minutes: int = Field(default=15, ge=5, le=60)
+
+
+class CoachLessonTurn(BaseModel):
+    speaker: str  # "teacher" or "student"
+    text: str
+    visual: str = ""
+
+
+class CoachLessonQuestion(BaseModel):
+    text: str
+    options: list[str] = []
+    correct_index: int = 0
+    feedback: str = ""
+
+
+class CoachLessonResponse(BaseModel):
+    topic: str
+    introduction: str = ""
+    real_world_example: str = ""
+    visual_explanation: str = ""
+    turns: list[CoachLessonTurn] = []
+    questions: list[CoachLessonQuestion] = []
+    summary: str = ""
+    flashcards: list[dict[str, str]] = []
+    dream_exam_recommendation: str = ""
+    digital_twin_updates: dict[str, Any] = {}
+    generated_by: str = "engine"
+    note: str = ""
+
+
+class CoachPracticeRequest(BaseModel):
+    concept: str = Field(min_length=1)
+    difficulty: str = "auto"
+    count: int = Field(default=5, ge=1, le=15)
+
+
+class CoachPracticeResponse(BaseModel):
+    concept: str
+    questions: list[CoachLessonQuestion] = []
+    difficulty: str = "medium"
+    generated_by: str = "engine"
+    note: str = ""
+
+
+class CoachFlashcardRequest(BaseModel):
+    concept: str = Field(min_length=1)
+    count: int = Field(default=5, ge=3, le=20)
+
+
+class CoachFlashcardResponse(BaseModel):
+    concept: str
+    flashcards: list[dict[str, str]] = []
+    generated_by: str = "engine"
+    note: str = ""
+
+
+class CoachStudyPlanRequest(BaseModel):
+    days: int = Field(default=7, ge=1, le=30)
+    minutes_per_day: int = Field(default=30, ge=5, le=240)
+
+
+class CoachStudyPlanDay(BaseModel):
+    day: int
+    focus: str = ""
+    activities: list[str] = []
+    estimated_minutes: int = 30
+
+
+class CoachStudyPlanResponse(BaseModel):
+    headline: str = ""
+    days: list[CoachStudyPlanDay] = []
+    total_minutes: int = 0
+    generated_by: str = "engine"
+    note: str = ""
+
+
+class CoachHistoryRequest(BaseModel):
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class CoachHistoryEntry(BaseModel):
+    id: str = ""
+    session_type: str = ""  # chat | lesson | practice | flashcard | study_plan
+    concept: str = ""
+    timestamp: str = ""
+    summary: str = ""
+    generated_by: str = "engine"
+
+
+class CoachDreamExamRequest(BaseModel):
+    concepts: list[str] = Field(default_factory=list, min_length=1, max_length=10)
+    question_count: int = Field(default=10, ge=5, le=30)
+    minutes: int = Field(default=20, ge=10, le=60)
+
+
+class CoachWhiteboardRequest(BaseModel):
+    concept: str = Field(min_length=1)
+    steps: int = Field(default=5, ge=2, le=15)
+
+
+class CoachWhiteboardStep(BaseModel):
+    step: int
+    title: str = ""
+    content: str = ""
+    formula: str = ""
+    visual_hint: str = ""
+
+
+class CoachWhiteboardResponse(BaseModel):
+    concept: str
+    title: str = ""
+    steps: list[CoachWhiteboardStep] = []
+    summary: str = ""
+    generated_by: str = "engine"
+    note: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -286,9 +447,24 @@ class AssignPaperRequest(BaseModel):
     title: Optional[str] = None
     subject: str = "Mixed"
     question_count: int = Field(default=10, ge=3, le=40)
-    # When true, the paper targets the CLASS's measured weak concepts rather
-    # than sampling the syllabus.
     target_class_weaknesses: bool = True
+
+
+class TeacherQuestionOut(BaseModel):
+    text: str
+    options: list[str]
+    correct_index: int = Field(ge=0)
+    topic: str = "General"
+    difficulty: str = "medium"
+
+
+class UploadAssessmentRequest(BaseModel):
+    class_id: str
+    title: str = Field(min_length=1, max_length=200)
+    subject: str = "Mixed"
+    questions: list[TeacherQuestionOut] = Field(min_length=1, max_length=50)
+    time_limit_minutes: int = Field(default=30, ge=1, le=180)
+    rationale: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +494,6 @@ class ParentDashboardOut(BaseModel):
 
 class ChildReportOut(BaseModel):
     child: ChildOut
-    # Growth, never marks; never a rank against other children.
     report: dict[str, Any]
     growth: dict[str, float]
     summary: dict[str, Any]

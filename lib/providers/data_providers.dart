@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
+import '../models/coach_models.dart';
 import '../models/models.dart';
 
 /// Every server call the three products make, in one place.
@@ -213,8 +214,19 @@ class StudentActions {
 
   Future<Map<String, dynamic>> joinClass(String code) async {
     final json = await _api.post('/student/classes/join', body: {'join_code': code});
-    ref.invalidate(classesProvider);
+    ref
+      ..invalidate(classesProvider)
+      ..invalidate(studentDashboardProvider)
+      ..invalidate(assignedPapersProvider);
     return _map(json);
+  }
+
+  Future<void> leaveClass(String classId) async {
+    await _api.delete('/student/classes/$classId');
+    ref
+      ..invalidate(classesProvider)
+      ..invalidate(studentDashboardProvider)
+      ..invalidate(assignedPapersProvider);
   }
 }
 
@@ -336,6 +348,11 @@ class TeacherActions {
     return _map(json);
   }
 
+  Future<void> deleteLessonPlan(String planId) async {
+    await _api.delete('/teacher/lesson-plans/$planId');
+    ref.invalidate(lessonPlansProvider);
+  }
+
   /// Generate a paper aimed at the CLASS's measured gaps, not the syllabus order.
   Future<Map<String, dynamic>> assignPaper({
     required String classId,
@@ -349,6 +366,28 @@ class TeacherActions {
       'question_count': questionCount,
       'target_class_weaknesses': true,
       if (title != null && title.isNotEmpty) 'title': title,
+    });
+    ref.invalidate(classDetailProvider(classId));
+    return _map(json);
+  }
+
+  /// Upload a teacher-authored assessment to a class.
+  /// Questions contain text, options, correct_index, and optional topic/difficulty.
+  Future<Map<String, dynamic>> uploadAssessment({
+    required String classId,
+    required String title,
+    required String subject,
+    required List<Map<String, dynamic>> questions,
+    int timeLimitMinutes = 30,
+    String? rationale,
+  }) async {
+    final json = await _api.post('/teacher/papers/upload', body: {
+      'class_id': classId,
+      'title': title,
+      'subject': subject,
+      'questions': questions,
+      'time_limit_minutes': timeLimitMinutes,
+      if (rationale != null && rationale.isNotEmpty) 'rationale': rationale,
     });
     ref.invalidate(classDetailProvider(classId));
     return _map(json);
@@ -413,6 +452,88 @@ final parentActionsProvider = Provider(ParentActions.new);
 // ===========================================================================
 // System — is Gemma actually up?
 // ===========================================================================
+
+// ===========================================================================
+// Coach Module
+// ===========================================================================
+
+class CoachActions {
+  const CoachActions(this.ref);
+  final Ref ref;
+
+  Future<CoachDashboardData> getDashboard() async {
+    final json = await _api.get('/coach/dashboard');
+    return CoachDashboardData.fromJson(_map(json));
+  }
+
+  Future<CoachChatData> chat(String message, {String? concept}) async {
+    final json = await _api.post('/coach/chat', body: {
+      'message': message,
+      if (concept != null) 'concept': concept,
+    });
+    return CoachChatData.fromJson(_map(json));
+  }
+
+  Future<CoachLessonData> startLesson(String topic, {int minutes = 15}) async {
+    final json = await _api.post('/coach/start-lesson', body: {
+      'topic': topic,
+      'minutes': minutes,
+    });
+    return CoachLessonData.fromJson(_map(json));
+  }
+
+  Future<CoachPracticeData> generatePractice(String concept, {String difficulty = 'auto', int count = 5}) async {
+    final json = await _api.post('/coach/practice', body: {
+      'concept': concept,
+      'difficulty': difficulty,
+      'count': count,
+    });
+    return CoachPracticeData.fromJson(_map(json));
+  }
+
+  Future<CoachFlashcardData> generateFlashcards(String concept, {int count = 5}) async {
+    final json = await _api.post('/coach/flashcards', body: {
+      'concept': concept,
+      'count': count,
+    });
+    return CoachFlashcardData.fromJson(_map(json));
+  }
+
+  Future<CoachStudyPlanData> createStudyPlan({int days = 7, int minutesPerDay = 30}) async {
+    final json = await _api.post('/coach/study-plan', body: {
+      'days': days,
+      'minutes_per_day': minutesPerDay,
+    });
+    return CoachStudyPlanData.fromJson(_map(json));
+  }
+
+  Future<CoachWhiteboardData> generateWhiteboard(String concept, {int steps = 5}) async {
+    final json = await _api.post('/coach/whiteboard', body: {
+      'concept': concept,
+      'steps': steps,
+    });
+    return CoachWhiteboardData.fromJson(_map(json));
+  }
+
+  Future<Map<String, dynamic>> createDreamExam(List<String> concepts, {int count = 10, int minutes = 20}) async {
+    return _map(await _api.post('/coach/dream-exam', body: {
+      'concepts': concepts,
+      'question_count': count,
+      'minutes': minutes,
+    }));
+  }
+
+  Future<List<CoachHistoryEntry>> getHistory({int limit = 20}) async {
+    final json = await _api.get('/coach/history', query: {'limit': '$limit'});
+    return (json as List).map((e) => CoachHistoryEntry.fromJson(_map(e))).toList();
+  }
+}
+
+final coachActionsProvider = Provider(CoachActions.new);
+
+final coachDashboardProvider = FutureProvider<CoachDashboardData>((ref) async {
+  return ref.read(coachActionsProvider).getDashboard();
+});
 
 final modelHealthProvider = FutureProvider<Map<String, dynamic>>((ref) async {
   return _map(await _api.get('/health/model'));
