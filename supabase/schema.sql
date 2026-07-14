@@ -217,6 +217,22 @@ create table if not exists public.classes (
     updated_at  timestamptz not null default now()
 );
 
+-- If `classes` already exists from an earlier Mindrion, CREATE TABLE IF NOT EXISTS
+-- above was a silent no-op and the new columns were never added. Add them here.
+-- (v2's classes table had no `description` and no `updated_at`.)
+do $$
+begin
+    if exists (
+        select 1 from information_schema.tables
+        where table_schema = 'public' and table_name = 'classes'
+    ) then
+        alter table public.classes add column if not exists description text;
+        alter table public.classes add column if not exists grade_level text;
+        alter table public.classes add column if not exists archived boolean not null default false;
+        alter table public.classes add column if not exists updated_at timestamptz not null default now();
+    end if;
+end$$;
+
 create index if not exists idx_classes_teacher on public.classes(teacher_id) where not archived;
 
 drop trigger if exists trg_classes_updated on public.classes;
