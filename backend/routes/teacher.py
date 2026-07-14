@@ -1,157 +1,413 @@
 """
 The teacher's product.
 
-The problem this solves: one teacher cannot hold 200 individual models of 200
-students in their head. So we do not ask them to. The heatmap collapses the class
-into the one thing that changes what they teach tomorrow -- and when many
-students share the same wrong rule, we say so, because that is a teaching gap,
-not a class of weak students.
+Create classes → publish topics → set assignments → read submissions → get a
+Gemma report saying who is weak, in what, why, and what to do about it.
+
+Every route is guarded by `require_teacher`, and every class-scoped route
+re-checks ownership. Being a teacher does not entitle you to another teacher's
+class.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 
-from agents.examiner import examiner
-from agents.support import teacher_agent
+from ai.service import AIUnavailable, ai
 from core.deps import require_teacher
 from core.security import AuthUser
-from db.repositories.learning_repo import (
-    artifact_repo,
-    mastery_repo,
-    misconception_repo,
+from db.repositories.classroom_repo import (
+    assignment_repo,
+    class_repo,
+    enrollment_repo,
+    submission_repo,
+    topic_repo,
 )
-from db.repositories.user_repo import class_repo, enrollment_repo, user_repo
-from db.supabase_client import SupabaseError, supabase
+from db.repositories.learning_repo import assessment_repo, report_repo, student_overview
+from db.repositories.user_repo import user_repo
 from models.schemas import (
-    AssignPaperRequest,
-    ClassDetailOut,
+    AssignmentCreate,
+    AssignmentOut,
+    AssignmentUpdate,
+    ClassCreate,
     ClassOut,
-    CreateClassRequest,
-    LessonPlanRequest,
+    ClassReportOut,
+    ClassUpdate,
+    SubmissionOut,
     TeacherDashboardOut,
-    UploadAssessmentRequest,
+    TopicCreate,
+    TopicOut,
+    TopicUpdate,
     UserOut,
 )
-from services import twin
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+async def _own_class(class_id: str, teacher: AuthUser) -> dict[str, Any]:
+    klass = await class_repo.get(class_id)
+    if not klass:
+        raise HTTPException(status_code=404, detail="Class not found")
+    if klass.get("teacher_id") != teacher.id:
+        raise HTTPException(status_code=403, detail="That is not your class")
+    return klass
+
+
+def _ai_error(exc: AIUnavailable) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail=f"{exc}" + (f" — {exc.hint}" if exc.hint else ""),
+    )
+
+
+# ===========================================================================
+# Dashboard
+# ===========================================================================
+
+
 @router.get("/dashboard", response_model=TeacherDashboardOut)
 async def dashboard(user: AuthUser = Depends(require_teacher)) -> TeacherDashboardOut:
     profile = await user_repo.get(user.id)
+    classes = await class_repo.for_teacher(user.id)
 
-    try:
-        classes = await supabase.rpc("teacher_overview", {"p_teacher": user.id})
-    except SupabaseError:
-        classes = []
-
-    classes = classes if isinstance(classes, list) else []
-
-    # Insights across the teacher's whole load, not one class.
-    heatmap: list[dict] = []
-    roster: list[dict] = []
-    for klass in classes:
-        try:
-            heatmap.extend(await supabase.rpc("class_heatmap", {"p_class": klass["id"]}) or [])
-            roster.extend(await supabase.rpc("class_roster", {"p_class": klass["id"]}) or [])
-        except SupabaseError:
-            continue
-
-    insights = await teacher_agent.insights(
-        class_name="your classes", heatmap=heatmap, roster=roster
+    total_students = sum(int(c.get("student_count") or 0) for c in classes)
+    ungraded = sum(
+        int(c.get("submission_count") or 0) - int(c.get("graded_count") or 0)
+        for c in classes
     )
 
     return TeacherDashboardOut(
         user=UserOut(**_user_fields(profile, user)),
-        classes=[_class_out(c) for c in classes],
-        total_students=len({s["id"] for s in roster if s.get("id")}),
-        insights=insights,
+        classes=[ClassOut(**_class_fields(c)) for c in classes],
+        total_students=total_students,
+        ungraded_count=max(0, ungraded),
     )
 
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Classes
-# ---------------------------------------------------------------------------
+# ===========================================================================
 
 
 @router.get("/classes", response_model=list[ClassOut])
 async def list_classes(user: AuthUser = Depends(require_teacher)) -> list[ClassOut]:
-    try:
-        rows = await supabase.rpc("teacher_overview", {"p_teacher": user.id})
-    except SupabaseError:
-        rows = []
-    return [_class_out(c) for c in (rows if isinstance(rows, list) else [])]
+    rows = await class_repo.for_teacher(user.id)
+    return [ClassOut(**_class_fields(c)) for c in rows]
 
 
-@router.post("/classes", response_model=ClassOut, status_code=201)
+@router.post("/classes", response_model=ClassOut, status_code=status.HTTP_201_CREATED)
 async def create_class(
-    req: CreateClassRequest, user: AuthUser = Depends(require_teacher)
+    req: ClassCreate, user: AuthUser = Depends(require_teacher)
 ) -> ClassOut:
+    """The join code is generated by the database, so it is unique by construction."""
     klass = await class_repo.create(
         teacher_id=user.id,
         name=req.name,
         subject=req.subject,
+        description=req.description,
         grade_level=req.grade_level,
     )
-    return _class_out(klass)
+    return ClassOut(**_class_fields(klass))
 
 
-@router.get("/classes/{class_id}", response_model=ClassDetailOut)
-async def class_detail(
-    class_id: str, user: AuthUser = Depends(require_teacher)
-) -> ClassDetailOut:
-    """The heatmap view. Concepts sorted worst-first, because that is the news."""
-    if not await class_repo.owns(class_id, user.id):
-        raise HTTPException(status_code=403, detail="That is not your class")
-
-    klass = await class_repo.get(class_id)
-    if not klass:
+@router.get("/classes/{class_id}", response_model=ClassOut)
+async def get_class(class_id: str, user: AuthUser = Depends(require_teacher)) -> ClassOut:
+    await _own_class(class_id, user)
+    rows = await class_repo.for_teacher(user.id)
+    match = next((c for c in rows if c["id"] == class_id), None)
+    if not match:
         raise HTTPException(status_code=404, detail="Class not found")
+    return ClassOut(**_class_fields(match))
+
+
+@router.patch("/classes/{class_id}", response_model=ClassOut)
+async def update_class(
+    class_id: str, req: ClassUpdate, user: AuthUser = Depends(require_teacher)
+) -> ClassOut:
+    await _own_class(class_id, user)
+    updated = await class_repo.update(class_id, user.id, req.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Class not found")
+    return ClassOut(**_class_fields(updated))
+
+
+@router.delete("/classes/{class_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_class(class_id: str, user: AuthUser = Depends(require_teacher)) -> None:
+    """Deletes the class and everything in it. Topics, assignments and
+    submissions cascade — that is a real delete, not an archive flag."""
+    await _own_class(class_id, user)
+    await class_repo.delete(class_id, user.id)
+
+
+@router.get("/classes/{class_id}/students")
+async def class_students(
+    class_id: str, user: AuthUser = Depends(require_teacher)
+) -> list[dict[str, Any]]:
+    """The roster, each student with their submission record in this class."""
+    await _own_class(class_id, user)
+
+    roster = await enrollment_repo.roster(class_id)
+    submissions = await submission_repo.for_class(class_id)
+
+    by_student: dict[str, list[dict[str, Any]]] = {}
+    for s in submissions:
+        by_student.setdefault(str(s.get("student_id")), []).append(s)
+
+    out: list[dict[str, Any]] = []
+    for student in roster:
+        mine = by_student.get(str(student.get("id")), [])
+        scored = [
+            float(s["ai_score"]) for s in mine if s.get("ai_score") is not None
+        ]
+        out.append(
+            {
+                **student,
+                "submission_count": len(mine),
+                "average_score": round(sum(scored) / len(scored), 1) if scored else None,
+            }
+        )
+    return out
+
+
+# ===========================================================================
+# Topics — the study material a teacher publishes
+# ===========================================================================
+
+
+@router.get("/classes/{class_id}/topics", response_model=list[TopicOut])
+async def list_topics(
+    class_id: str, user: AuthUser = Depends(require_teacher)
+) -> list[TopicOut]:
+    await _own_class(class_id, user)
+    rows = await topic_repo.for_class(class_id)
+    return [TopicOut(**_topic_fields(t)) for t in rows]
+
+
+@router.post(
+    "/classes/{class_id}/topics",
+    response_model=TopicOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_topic(
+    class_id: str, req: TopicCreate, user: AuthUser = Depends(require_teacher)
+) -> TopicOut:
+    await _own_class(class_id, user)
+    row = await topic_repo.create(
+        {
+            "class_id": class_id,
+            "teacher_id": user.id,
+            "title": req.title,
+            "content": req.content,
+            "resource_url": req.resource_url,
+            "position": req.position,
+        }
+    )
+    return TopicOut(**_topic_fields(row))
+
+
+@router.patch("/topics/{topic_id}", response_model=TopicOut)
+async def update_topic(
+    topic_id: str, req: TopicUpdate, user: AuthUser = Depends(require_teacher)
+) -> TopicOut:
+    row = await topic_repo.update(topic_id, user.id, req.model_dump(exclude_unset=True))
+    if not row:
+        raise HTTPException(status_code=404, detail="Topic not found, or not yours")
+    return TopicOut(**_topic_fields(row))
+
+
+@router.delete("/topics/{topic_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_topic(topic_id: str, user: AuthUser = Depends(require_teacher)) -> None:
+    await topic_repo.delete(topic_id, user.id)
+
+
+# ===========================================================================
+# Assignments
+# ===========================================================================
+
+
+@router.get("/classes/{class_id}/assignments", response_model=list[AssignmentOut])
+async def list_assignments(
+    class_id: str, user: AuthUser = Depends(require_teacher)
+) -> list[AssignmentOut]:
+    klass = await _own_class(class_id, user)
+    rows = await assignment_repo.for_class(class_id)
+
+    submissions = await submission_repo.for_class(class_id)
+    counts: dict[str, int] = {}
+    for s in submissions:
+        key = str(s.get("assignment_id"))
+        counts[key] = counts.get(key, 0) + 1
+
+    return [
+        AssignmentOut(
+            **_assignment_fields(a, klass),
+            submission_count=counts.get(str(a["id"]), 0),
+        )
+        for a in rows
+    ]
+
+
+@router.post(
+    "/classes/{class_id}/assignments",
+    response_model=AssignmentOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_assignment(
+    class_id: str, req: AssignmentCreate, user: AuthUser = Depends(require_teacher)
+) -> AssignmentOut:
+    klass = await _own_class(class_id, user)
+
+    if req.topic_id:
+        topic = await topic_repo.get(req.topic_id)
+        if not topic or topic.get("class_id") != class_id:
+            raise HTTPException(
+                status_code=422, detail="That topic is not in this class"
+            )
+
+    row = await assignment_repo.create(
+        {
+            "class_id": class_id,
+            "teacher_id": user.id,
+            "topic_id": req.topic_id,
+            "title": req.title,
+            "instructions": req.instructions,
+            "due_at": req.due_at.isoformat() if req.due_at else None,
+            "max_points": req.max_points,
+        }
+    )
+    return AssignmentOut(**_assignment_fields(row, klass))
+
+
+@router.patch("/assignments/{assignment_id}", response_model=AssignmentOut)
+async def update_assignment(
+    assignment_id: str,
+    req: AssignmentUpdate,
+    user: AuthUser = Depends(require_teacher),
+) -> AssignmentOut:
+    patch = req.model_dump(exclude_unset=True)
+    if isinstance(patch.get("due_at"), object) and req.due_at is not None:
+        patch["due_at"] = req.due_at.isoformat()
+
+    row = await assignment_repo.update(assignment_id, user.id, patch)
+    if not row:
+        raise HTTPException(status_code=404, detail="Assignment not found, or not yours")
+    return AssignmentOut(**_assignment_fields(row, None))
+
+
+@router.delete("/assignments/{assignment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_assignment(
+    assignment_id: str, user: AuthUser = Depends(require_teacher)
+) -> None:
+    await assignment_repo.delete(assignment_id, user.id)
+
+
+@router.get(
+    "/assignments/{assignment_id}/submissions", response_model=list[SubmissionOut]
+)
+async def assignment_submissions(
+    assignment_id: str, user: AuthUser = Depends(require_teacher)
+) -> list[SubmissionOut]:
+    """Everything students handed in, with Gemma's grading already attached."""
+    assignment = await assignment_repo.get(assignment_id)
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    if assignment.get("teacher_id") != user.id:
+        raise HTTPException(status_code=403, detail="That is not your assignment")
+
+    rows = await submission_repo.for_assignment(assignment_id)
+    return [
+        SubmissionOut(
+            **_submission_fields(
+                s,
+                assignment_title=assignment.get("title", ""),
+                student=s.get("student") or {},
+            )
+        )
+        for s in rows
+    ]
+
+
+# ===========================================================================
+# The Gemma class report — the point of the teacher dashboard
+# ===========================================================================
+
+
+@router.get("/classes/{class_id}/report", response_model=ClassReportOut)
+async def get_report(
+    class_id: str, user: AuthUser = Depends(require_teacher)
+) -> ClassReportOut:
+    """The last generated report. Cheap — does not call the model."""
+    await _own_class(class_id, user)
+
+    row = await report_repo.latest_class_report(class_id)
+    if not row:
+        raise HTTPException(
+            status_code=404,
+            detail="No report yet. Generate one once students have submitted.",
+        )
+
+    return ClassReportOut(
+        **(row.get("report") or {}),
+        created_at=str(row.get("created_at") or ""),
+    )
+
+
+@router.post("/classes/{class_id}/report", response_model=ClassReportOut)
+async def generate_report(
+    class_id: str, user: AuthUser = Depends(require_teacher)
+) -> ClassReportOut:
+    """Ask Gemma to read every submission in this class and brief the teacher."""
+    klass = await _own_class(class_id, user)
+
+    submissions = await submission_repo.for_class(class_id)
+    if not submissions:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Nothing to report on yet — no student has submitted an assignment "
+                "in this class."
+            ),
+        )
+
+    roster = await enrollment_repo.roster(class_id)
 
     try:
-        heatmap = await supabase.rpc("class_heatmap", {"p_class": class_id}) or []
-        roster = await supabase.rpc("class_roster", {"p_class": class_id}) or []
-    except SupabaseError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        report = await ai.class_report(
+            class_name=klass["name"],
+            subject=klass["subject"],
+            submissions=submissions,
+            student_count=len(roster),
+        )
+    except AIUnavailable as exc:
+        raise _ai_error(exc) from exc
 
-    insights = await teacher_agent.insights(
-        class_name=klass["name"],
-        heatmap=heatmap if isinstance(heatmap, list) else [],
-        roster=roster if isinstance(roster, list) else [],
+    saved = await report_repo.save(
+        {
+            "kind": "class_report",
+            "class_id": class_id,
+            "requested_by": user.id,
+            "period": "all",
+            "report": report,
+            "generated_by": report.get("generated_by"),
+        }
     )
 
-    return ClassDetailOut(
-        class_info=_class_out(klass),
-        heatmap=heatmap if isinstance(heatmap, list) else [],
-        roster=roster if isinstance(roster, list) else [],
-        insights=insights,
-    )
+    return ClassReportOut(**report, created_at=str(saved.get("created_at") or ""))
 
 
-@router.delete("/classes/{class_id}")
-async def archive_class(class_id: str, user: AuthUser = Depends(require_teacher)) -> dict:
-    if not await class_repo.owns(class_id, user.id):
-        raise HTTPException(status_code=403, detail="That is not your class")
-    await class_repo.archive(class_id, user.id)
-    return {"archived": True}
-
-
-# ---------------------------------------------------------------------------
-# One student, in depth
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# One student, as their teacher sees them
+# ===========================================================================
 
 
 @router.get("/students/{student_id}")
 async def student_detail(
     student_id: str, user: AuthUser = Depends(require_teacher)
-) -> dict:
+) -> dict[str, Any]:
     """A teacher may only open a student they actually teach."""
     if not await class_repo.teaches_student(user.id, student_id):
         raise HTTPException(
@@ -162,12 +418,8 @@ async def student_detail(
     if not profile:
         raise HTTPException(status_code=404, detail="Student not found")
 
-    context = await twin.load_context(student_id)
-
-    try:
-        snapshot = await supabase.rpc("student_snapshot", {"p_student": student_id})
-    except SupabaseError:
-        snapshot = {}
+    overview = await student_overview(student_id)
+    assessments = await assessment_repo.history(student_id, limit=5)
 
     return {
         "student": {
@@ -176,264 +428,90 @@ async def student_detail(
             "email": profile["email"],
             "grade_level": profile.get("grade_level"),
         },
-        "dna": context.dna,
-        "snapshot": snapshot if isinstance(snapshot, dict) else {},
-        "mastery": context.mastery,
-        "misconceptions": context.misconceptions,
-        "forecasts": [
-            {
-                "concept": f.concept,
-                "subject": f.subject,
-                "retention_now": round(f.retention_now, 4),
-                "days_until_forgotten": round(f.days_until_forgotten, 1),
-                "urgency": f.urgency,
-            }
-            for f in context.forecasts[:10]
-        ],
-        "recent_attempts": context.attempts[:10],
+        "assignments_total": overview.get("assignments_total", 0),
+        "submitted_count": overview.get("submitted_count", 0),
+        "average_score": overview.get("average_score", 0),
+        "recent_submissions": overview.get("recent_submissions", []),
+        "latest_profile": overview.get("latest_profile"),
+        "assessments": assessments,
     }
 
 
-# ---------------------------------------------------------------------------
-# Artefacts
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Serialisation
+# ===========================================================================
 
 
-@router.post("/lesson-plan")
-async def lesson_plan(
-    req: LessonPlanRequest, user: AuthUser = Depends(require_teacher)
-) -> dict:
-    """A lesson plan aimed at where THIS class is weak, not at a textbook order."""
-    weaknesses: list[dict] = []
-
-    if req.class_id:
-        if not await class_repo.owns(req.class_id, user.id):
-            raise HTTPException(status_code=403, detail="That is not your class")
-        try:
-            heatmap = await supabase.rpc("class_heatmap", {"p_class": req.class_id}) or []
-            weaknesses = [
-                row
-                for row in heatmap
-                if float(row.get("class_mastery") or 1) < 0.65
-            ]
-        except SupabaseError:
-            weaknesses = []
-
-    plan = await teacher_agent.lesson_plan(
-        topic=req.topic,
-        class_level=req.class_level,
-        minutes=req.minutes,
-        class_weaknesses=weaknesses,
-    )
-
-    saved = await artifact_repo.save_lesson_plan(
-        {
-            "teacher_id": user.id,
-            "class_id": req.class_id,
-            "topic": req.topic,
-            "minutes": req.minutes,
-            "plan": plan,
-            "generated_by": plan.get("generated_by", "engine"),
-        }
-    )
-
-    return {"id": saved.get("id"), **plan}
-
-
-@router.get("/lesson-plans")
-async def lesson_plans(user: AuthUser = Depends(require_teacher)) -> list[dict]:
-    return await artifact_repo.lesson_plans_for(user.id)
-
-
-@router.delete("/lesson-plans/{plan_id}", status_code=204)
-async def delete_lesson_plan(
-    plan_id: str, user: AuthUser = Depends(require_teacher)
-) -> None:
-    """Delete one of the teacher's own lesson plans."""
-    deleted = await artifact_repo.delete_lesson_plan(plan_id, user.id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Lesson plan not found or not yours")
-
-
-
-@router.post("/papers/assign")
-async def assign_paper(
-    req: AssignPaperRequest, user: AuthUser = Depends(require_teacher)
-) -> dict:
-    """Generate a paper for a whole class, aimed at the CLASS's measured gaps.
-
-    Same Examiner, different target: instead of one student's weaknesses, it is
-    fed the concepts the class as a whole is failing.
-    """
-    if not await class_repo.owns(req.class_id, user.id):
-        raise HTTPException(status_code=403, detail="That is not your class")
-
-    student_ids = await enrollment_repo.student_ids(req.class_id)
-    if not student_ids:
-        raise HTTPException(
-            status_code=422,
-            detail="No students in this class yet — share the join code first.",
-        )
-
-    class_mastery: list[dict] = []
-    class_misconceptions: list[dict] = []
-
-    if req.target_class_weaknesses:
-        # Aggregate the class into a single pseudo-profile, then hand it to the
-        # Examiner exactly as if it were one student.
-        try:
-            heatmap = await supabase.rpc("class_heatmap", {"p_class": req.class_id}) or []
-        except SupabaseError:
-            heatmap = []
-
-        class_mastery = [
-            {
-                "subject": row.get("subject") or req.subject,
-                "concept": row.get("concept"),
-                "mastery": float(row.get("class_mastery") or 0),
-                "attempts": int(row.get("total_attempts") or 0),
-            }
-            for row in heatmap
-        ]
-        class_misconceptions = [
-            {
-                "concept": row.get("concept"),
-                "subject": row.get("subject"),
-                "wrong_rule": row.get("shared_misconception"),
-                "correction": "",
-                "severity": "high",
-                "status": "active",
-            }
-            for row in heatmap
-            if row.get("shared_misconception")
-        ]
-
-    paper = await examiner.run(
-        subject=req.subject,
-        mastery=class_mastery,
-        misconceptions=class_misconceptions,
-        forecasts=[],
-        question_count=req.question_count,
-        paper_type="class_assessment",
-    )
-
-    if not paper.get("questions"):
-        raise HTTPException(status_code=503, detail="Could not build a paper — the question bank is empty.")
-
-    saved = await artifact_repo.save_paper(
-        {
-            "owner_id": None,
-            "class_id": req.class_id,
-            "title": req.title or paper["title"],
-            "subject": req.subject,
-            "paper_type": "class_assessment",
-            "questions": paper["questions"],
-            "time_limit_minutes": paper["time_limit_minutes"],
-            "generated_by": paper["generated_by"],
-            "rationale": paper.get("rationale", ""),
-        }
-    )
-
+def _class_fields(row: dict[str, Any]) -> dict[str, Any]:
     return {
-        "id": saved.get("id"),
-        "title": saved.get("title"),
-        "question_count": len(paper["questions"]),
-        "assigned_to": len(student_ids),
-        "generated_by": paper["generated_by"],
-        "rationale": paper.get("rationale", ""),
+        "id": str(row["id"]),
+        "name": row["name"],
+        "subject": row["subject"],
+        "description": row.get("description"),
+        "grade_level": row.get("grade_level"),
+        "join_code": row["join_code"],
+        "student_count": int(row.get("student_count") or 0),
+        "topic_count": int(row.get("topic_count") or 0),
+        "assignment_count": int(row.get("assignment_count") or 0),
+        "submission_count": int(row.get("submission_count") or 0),
+        "graded_count": int(row.get("graded_count") or 0),
+        "created_at": str(row.get("created_at") or ""),
     }
 
 
-@router.post("/papers/upload")
-async def upload_assessment(
-    req: UploadAssessmentRequest, user: AuthUser = Depends(require_teacher)
-) -> dict:
-    """Upload a teacher-authored assessment to a class.
-
-    Unlike /papers/assign which generates questions via the examiner, this
-    endpoint accepts questions the teacher wrote themselves — for pop quizzes,
-    end-of-topic tests, or any assessment the teacher wants full control over.
-    Each question must have text, four options, and the correct index.
-    The assessment appears on every student's exam tab under "From your classes".
-    """
-    if not await class_repo.owns(req.class_id, user.id):
-        raise HTTPException(status_code=403, detail="That is not your class")
-
-    if len(req.questions) < 1:
-        raise HTTPException(status_code=422, detail="At least one question is required.")
-
-    for i, q in enumerate(req.questions):
-        if not q.text.strip():
-            raise HTTPException(status_code=422, detail=f"Question {i + 1} has no text.")
-        if len(q.options) < 2:
-            raise HTTPException(status_code=422, detail=f"Question {i + 1} needs at least 2 options.")
-        if q.correct_index < 0 or q.correct_index >= len(q.options):
-            raise HTTPException(status_code=422, detail=f"Question {i + 1} has an invalid correct_index.")
-
-    student_ids = await enrollment_repo.student_ids(req.class_id)
-
-    saved = await artifact_repo.save_paper(
-        {
-            "owner_id": None,
-            "class_id": req.class_id,
-            "title": req.title,
-            "subject": req.subject,
-            "paper_type": "class_assessment",
-            "questions": [q.model_dump() for q in req.questions],
-            "time_limit_minutes": req.time_limit_minutes,
-            "generated_by": "teacher",
-            "rationale": req.rationale or f"Assessment created by teacher for {req.subject}.",
-        }
-    )
-
+def _topic_fields(row: dict[str, Any]) -> dict[str, Any]:
     return {
-        "id": saved.get("id"),
-        "title": saved.get("title"),
-        "question_count": len(req.questions),
-        "assigned_to": len(student_ids),
-        "generated_by": "teacher",
-        "rationale": saved.get("rationale", ""),
+        "id": str(row["id"]),
+        "class_id": str(row["class_id"]),
+        "title": row["title"],
+        "content": row.get("content") or "",
+        "resource_url": row.get("resource_url"),
+        "position": int(row.get("position") or 0),
+        "published": bool(row.get("published", True)),
+        "created_at": str(row.get("created_at") or ""),
     }
 
 
-@router.get("/classes/{class_id}/papers")
-async def class_papers(
-    class_id: str, user: AuthUser = Depends(require_teacher)
-) -> list[dict]:
-    if not await class_repo.owns(class_id, user.id):
-        raise HTTPException(status_code=403, detail="That is not your class")
-    papers = await artifact_repo.papers_for_class(class_id)
-    return [
-        {
-            "id": p["id"],
-            "title": p["title"],
-            "subject": p["subject"],
-            "question_count": len(p.get("questions") or []),
-            "generated_by": p.get("generated_by"),
-            "created_at": p.get("created_at"),
-        }
-        for p in papers
-    ]
+def _assignment_fields(
+    row: dict[str, Any], klass: dict[str, Any] | None
+) -> dict[str, Any]:
+    embedded = row.get("class") or klass or {}
+    return {
+        "id": str(row["id"]),
+        "class_id": str(row["class_id"]),
+        "class_name": embedded.get("name", ""),
+        "subject": embedded.get("subject", ""),
+        "topic_id": row.get("topic_id"),
+        "title": row["title"],
+        "instructions": row.get("instructions") or "",
+        "due_at": str(row["due_at"]) if row.get("due_at") else None,
+        "max_points": int(row.get("max_points") or 100),
+        "published": bool(row.get("published", True)),
+        "created_at": str(row.get("created_at") or ""),
+    }
 
 
-# ---------------------------------------------------------------------------
+def _submission_fields(
+    row: dict[str, Any], *, assignment_title: str = "", student: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    student = student or {}
+    feedback = row.get("ai_feedback")
+    return {
+        "id": str(row["id"]),
+        "assignment_id": str(row["assignment_id"]),
+        "assignment_title": assignment_title or row.get("assignment_title", ""),
+        "student_id": str(row["student_id"]),
+        "student_name": student.get("name") or row.get("student_name", ""),
+        "content": row.get("content") or "",
+        "status": row.get("status") or "submitted",
+        "ai_score": float(row["ai_score"]) if row.get("ai_score") is not None else None,
+        "ai_feedback": feedback if isinstance(feedback, dict) and feedback else None,
+        "submitted_at": str(row.get("submitted_at") or ""),
+        "graded_at": str(row["graded_at"]) if row.get("graded_at") else None,
+    }
 
 
-def _class_out(row: dict) -> ClassOut:
-    return ClassOut(
-        id=row["id"],
-        name=row["name"],
-        subject=row["subject"],
-        grade_level=row.get("grade_level"),
-        join_code=row["join_code"],
-        student_count=int(row.get("student_count") or 0),
-        average_mastery=float(row.get("average_mastery") or 0),
-        struggling_count=int(row.get("struggling_count") or 0),
-        active_misconceptions=int(row.get("active_misconceptions") or 0),
-    )
-
-
-def _user_fields(profile, user: AuthUser) -> dict:
+def _user_fields(profile: dict[str, Any] | None, user: AuthUser) -> dict[str, Any]:
     profile = profile or {}
     return {
         "id": user.id,
@@ -443,6 +521,5 @@ def _user_fields(profile, user: AuthUser) -> dict:
         "avatar_url": profile.get("avatar_url"),
         "grade_level": profile.get("grade_level"),
         "school": profile.get("school"),
-        "onboarded": bool(profile.get("onboarded")),
         "created_at": str(profile.get("created_at") or ""),
     }

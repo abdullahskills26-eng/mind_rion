@@ -1,15 +1,17 @@
-import 'dart:math' as math;
-
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
 import '../app/theme.dart';
+import '../core/ai_service.dart';
 
 /// The shared widget kit.
 ///
-/// Three dashboards, one visual language. Every card, stat, meter and empty
-/// state in the app comes from here, which is what makes the student, teacher
-/// and parent products feel like one thing rather than three.
+/// Three dashboards, one visual language. Every card, stat, meter, empty state
+/// and error state comes from here — which is what makes the student, teacher
+/// and parent products feel like one app, and what makes dark mode work without
+/// a single brightness check in a feature file.
+///
+/// Everything below takes its colours from `Theme.of(context).colorScheme`.
+/// Nothing is hardcoded.
 
 // ---------------------------------------------------------------------------
 // Containers
@@ -21,39 +23,51 @@ class Panel extends StatelessWidget {
     required this.child,
     this.padding = const EdgeInsets.all(20),
     this.onTap,
-    this.accent,
-    this.tinted = false,
+    this.tint,
+    this.filled = false,
   });
 
   final Widget child;
   final EdgeInsets padding;
   final VoidCallback? onTap;
-  final Color? accent;
 
-  /// A tinted panel is how the app says "this one matters" without shouting.
-  final bool tinted;
+  /// Overrides the accent. Defaults to the role's primary.
+  final Color? tint;
+
+  /// A filled panel is how the app says "this one matters" without shouting.
+  final bool filled;
 
   @override
   Widget build(BuildContext context) {
-    final color = accent ?? Theme.of(context).colorScheme.primary;
+    final scheme = Theme.of(context).colorScheme;
+    final accent = tint ?? scheme.primary;
+    final isDark = scheme.brightness == Brightness.dark;
 
-    final content = Container(
+    final content = AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
       padding: padding,
       decoration: BoxDecoration(
-        color: tinted ? color.withValues(alpha: 0.06) : AppTheme.card,
+        color: filled
+            ? accent.withValues(alpha: isDark ? 0.16 : 0.07)
+            : (isDark ? scheme.surfaceContainer : scheme.surface),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: tinted ? color.withValues(alpha: 0.22) : AppTheme.hairline,
+          color: filled
+              ? accent.withValues(alpha: isDark ? 0.35 : 0.25)
+              : scheme.outlineVariant,
         ),
       ),
       child: child,
     );
 
     if (onTap == null) return content;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: content,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: content,
+      ),
     );
   }
 }
@@ -67,6 +81,7 @@ class SectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Row(
@@ -76,10 +91,12 @@ class SectionHeader extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: Theme.of(context).textTheme.titleLarge),
+                Text(title, style: t.textTheme.titleLarge),
                 if (subtitle != null) ...[
                   const SizedBox(height: 3),
-                  Text(subtitle!, style: Theme.of(context).textTheme.bodySmall),
+                  Text(subtitle!,
+                      style: t.textTheme.bodySmall
+                          ?.copyWith(color: t.colorScheme.onSurfaceVariant)),
                 ],
               ],
             ),
@@ -102,18 +119,17 @@ class StatTile extends StatelessWidget {
     required this.label,
     this.icon,
     this.color,
-    this.caption,
   });
 
   final String value;
   final String label;
   final IconData? icon;
   final Color? color;
-  final String? caption;
 
   @override
   Widget build(BuildContext context) {
-    final tint = color ?? Theme.of(context).colorScheme.primary;
+    final t = Theme.of(context);
+    final tint = color ?? t.colorScheme.primary;
 
     return Panel(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
@@ -127,60 +143,47 @@ class StatTile extends StatelessWidget {
           ],
           Text(
             value,
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  color: AppTheme.ink,
-                  fontWeight: FontWeight.w800,
-                ),
+            style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 2),
           Text(
             label,
-            style: Theme.of(context).textTheme.bodySmall,
+            style: t.textTheme.bodySmall
+                ?.copyWith(color: t.colorScheme.onSurfaceVariant),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          if (caption != null) ...[
-            const SizedBox(height: 5),
-            Text(
-              caption!,
-              style: Theme.of(context)
-                  .textTheme
-                  .labelSmall
-                  ?.copyWith(color: tint, fontWeight: FontWeight.w700),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
         ],
       ),
     );
   }
 }
 
-/// A 0..1 measure as a labelled bar. Colour comes from [AppTheme.scale], so a
-/// red bar means the same thing whether it is mastery, retention or readiness.
+/// A 0–100 measure as a labelled bar. The colour comes from
+/// `ColorScheme.forScore`, so the same score reads the same everywhere.
 class Meter extends StatelessWidget {
   const Meter({
     super.key,
     required this.label,
     required this.value,
     this.trailing,
-    this.showPercent = true,
     this.color,
   });
 
   final String label;
+
+  /// 0–100.
   final double value;
   final String? trailing;
-  final bool showPercent;
   final Color? color;
 
   @override
   Widget build(BuildContext context) {
-    final tint = color ?? AppTheme.scale(value);
-    final clamped = value.clamp(0.0, 1.0);
+    final t = Theme.of(context);
+    final tint = color ?? t.colorScheme.forScore(value);
+    final fraction = (value / 100).clamp(0.0, 1.0);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -190,20 +193,18 @@ class Meter extends StatelessWidget {
             Expanded(
               child: Text(
                 label,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodyMedium
-                    ?.copyWith(color: AppTheme.ink, fontWeight: FontWeight.w600),
+                style: t.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: t.colorScheme.onSurface,
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
             const SizedBox(width: 8),
             Text(
-              trailing ?? (showPercent ? '${(clamped * 100).round()}%' : ''),
-              style: Theme.of(context)
-                  .textTheme
-                  .labelLarge
+              trailing ?? '${value.round()}',
+              style: t.textTheme.labelLarge
                   ?.copyWith(color: tint, fontWeight: FontWeight.w800),
             ),
           ],
@@ -211,11 +212,16 @@ class Meter extends StatelessWidget {
         const SizedBox(height: 7),
         ClipRRect(
           borderRadius: BorderRadius.circular(99),
-          child: LinearProgressIndicator(
-            value: clamped,
-            minHeight: 7,
-            backgroundColor: tint.withValues(alpha: 0.13),
-            valueColor: AlwaysStoppedAnimation(tint),
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: fraction),
+            duration: const Duration(milliseconds: 650),
+            curve: Curves.easeOutCubic,
+            builder: (_, v, __) => LinearProgressIndicator(
+              value: v,
+              minHeight: 7,
+              backgroundColor: tint.withValues(alpha: 0.15),
+              valueColor: AlwaysStoppedAnimation(tint),
+            ),
           ),
         ),
       ],
@@ -233,20 +239,22 @@ class Pill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tint = color ?? AppTheme.inkSoft;
+    final scheme = Theme.of(context).colorScheme;
+    final tint = color ?? scheme.onSurfaceVariant;
+    final fg = filled ? scheme.surface : tint;
 
     return Container(
       padding: EdgeInsets.symmetric(horizontal: icon == null ? 10 : 8, vertical: 5),
       decoration: BoxDecoration(
-        color: filled ? tint : tint.withValues(alpha: 0.10),
+        color: filled ? tint : tint.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(8),
-        border: filled ? null : Border.all(color: tint.withValues(alpha: 0.22)),
+        border: filled ? null : Border.all(color: tint.withValues(alpha: 0.28)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 12.5, color: filled ? Colors.white : tint),
+            Icon(icon, size: 12.5, color: fg),
             const SizedBox(width: 4),
           ],
           Text(
@@ -254,7 +262,7 @@ class Pill extends StatelessWidget {
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
-              color: filled ? Colors.white : tint,
+              color: fg,
             ),
           ),
         ],
@@ -263,231 +271,69 @@ class Pill extends StatelessWidget {
   }
 }
 
-/// The Learning DNA radar. Ten measures, one shape — a lopsided polygon is
-/// instantly legible in a way that ten progress bars are not.
-class DnaRadar extends StatelessWidget {
-  const DnaRadar({
-    super.key,
-    required this.axes,
-    this.color,
-    this.comparison,
-    this.size = 260,
-  });
+/// A score, big and colour-coded. Used on submissions and assessments.
+class ScoreBadge extends StatelessWidget {
+  const ScoreBadge(this.score, {super.key, this.size = 64, this.label});
 
-  final List<(String, double)> axes;
-  final Color? color;
-
-  /// An optional second polygon — used to show growth against a month ago.
-  final List<(String, double)>? comparison;
+  /// 0–100.
+  final double score;
   final double size;
+  final String? label;
 
   @override
   Widget build(BuildContext context) {
-    final tint = color ?? Theme.of(context).colorScheme.primary;
+    final t = Theme.of(context);
+    final tint = t.colorScheme.forScore(score);
 
-    if (axes.length < 3) return const SizedBox.shrink();
-
-    return SizedBox(
+    return Container(
+      width: size,
       height: size,
-      child: RadarChart(
-        RadarChartData(
-          radarShape: RadarShape.polygon,
-          radarBorderData: BorderSide(
-            color: tint.withValues(alpha: 0.55),
-            width: 2,
-          ),
-          gridBorderData: const BorderSide(color: AppTheme.hairline, width: 1),
-          tickBorderData: const BorderSide(color: Colors.transparent),
-          ticksTextStyle: const TextStyle(color: Colors.transparent, fontSize: 0),
-          tickCount: 4,
-          radarBackgroundColor: Colors.transparent,
-          titlePositionPercentageOffset: 0.16,
-          getTitle: (index, angle) => RadarChartTitle(
-            text: axes[index].$1,
-            angle: 0,
-          ),
-          titleTextStyle: const TextStyle(
-            fontSize: 9.5,
-            fontWeight: FontWeight.w700,
-            color: AppTheme.inkSoft,
-            height: 1.15,
-          ),
-          dataSets: [
-            if (comparison != null && comparison!.length == axes.length)
-              RadarDataSet(
-                fillColor: AppTheme.inkFaint.withValues(alpha: 0.07),
-                borderColor: AppTheme.inkFaint.withValues(alpha: 0.45),
-                borderWidth: 1.5,
-                entryRadius: 0,
-                dataEntries: [
-                  for (final axis in comparison!)
-                    RadarEntry(value: axis.$2.clamp(0.02, 1.0)),
-                ],
-              ),
-            RadarDataSet(
-              fillColor: tint.withValues(alpha: 0.18),
-              borderColor: tint,
-              borderWidth: 2.2,
-              entryRadius: 2.5,
-              dataEntries: [
-                // A true zero collapses the polygon to a point and looks broken,
-                // so floor it just above zero for rendering only.
-                for (final axis in axes) RadarEntry(value: axis.$2.clamp(0.02, 1.0)),
-              ],
-            ),
-          ],
-        ),
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: 0.14),
+        shape: BoxShape.circle,
+        border: Border.all(color: tint.withValues(alpha: 0.4), width: 2),
       ),
-    );
-  }
-}
-
-/// Retention decaying over time. Shows exactly when a concept crosses the line
-/// into "forgotten" — because a date is a claim you can check, and a vibe is not.
-class DecayCurve extends StatelessWidget {
-  const DecayCurve({
-    super.key,
-    required this.retentionNow,
-    required this.daysUntilForgotten,
-    this.threshold = 0.65,
-    this.height = 90,
-  });
-
-  final double retentionNow;
-  final double daysUntilForgotten;
-  final double threshold;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    // Project the curve out far enough to show the crossing plus some tail.
-    final horizon = math.max(7.0, daysUntilForgotten * 2);
-
-    // Recover the stability constant S from where the curve is right now:
-    // R = exp(-t/S). We only know R today, so anchor at t=0 and decay forward
-    // using the same S the backend used to produce daysUntilForgotten.
-    final stability = daysUntilForgotten <= 0
-        ? 1.0
-        : daysUntilForgotten / math.max(1e-3, -math.log(threshold / math.max(retentionNow, 1e-3)));
-
-    final points = <FlSpot>[
-      for (var day = 0.0; day <= horizon; day += horizon / 24)
-        FlSpot(day, (retentionNow * math.exp(-day / math.max(stability, 0.1))).clamp(0.0, 1.0)),
-    ];
-
-    return SizedBox(
-      height: height,
-      child: LineChart(
-        LineChartData(
-          minY: 0,
-          maxY: 1,
-          minX: 0,
-          maxX: horizon,
-          gridData: const FlGridData(show: false),
-          titlesData: const FlTitlesData(show: false),
-          borderData: FlBorderData(show: false),
-          lineTouchData: const LineTouchData(enabled: false),
-          extraLinesData: ExtraLinesData(
-            horizontalLines: [
-              HorizontalLine(
-                y: threshold,
-                color: AppTheme.critical.withValues(alpha: 0.35),
-                strokeWidth: 1.2,
-                dashArray: [4, 4],
-              ),
-            ],
-          ),
-          lineBarsData: [
-            LineChartBarData(
-              spots: points,
-              isCurved: true,
-              barWidth: 2.4,
-              color: AppTheme.scale(retentionNow),
-              dotData: const FlDotData(show: false),
-              belowBarData: BarAreaData(
-                show: true,
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    AppTheme.scale(retentionNow).withValues(alpha: 0.22),
-                    AppTheme.scale(retentionNow).withValues(alpha: 0.01),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// A metric over time — the growth curve behind "confidence +18%".
-class TrendLine extends StatelessWidget {
-  const TrendLine({
-    super.key,
-    required this.values,
-    this.color,
-    this.height = 60,
-  });
-
-  final List<double> values;
-  final Color? color;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    if (values.length < 2) {
-      return SizedBox(
-        height: height,
-        child: Center(
-          child: Text(
-            'Not enough history yet',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ),
-      );
-    }
-
-    final tint = color ?? Theme.of(context).colorScheme.primary;
-
-    return SizedBox(
-      height: height,
-      child: LineChart(
-        LineChartData(
-          minY: 0,
-          maxY: 1,
-          gridData: const FlGridData(show: false),
-          titlesData: const FlTitlesData(show: false),
-          borderData: FlBorderData(show: false),
-          lineTouchData: const LineTouchData(enabled: false),
-          lineBarsData: [
-            LineChartBarData(
-              spots: [
-                for (var i = 0; i < values.length; i++)
-                  FlSpot(i.toDouble(), values[i].clamp(0.0, 1.0)),
-              ],
-              isCurved: true,
-              curveSmoothness: 0.3,
-              barWidth: 2.5,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            '${score.round()}',
+            style: t.textTheme.titleLarge?.copyWith(
               color: tint,
-              dotData: const FlDotData(show: false),
-              belowBarData: BarAreaData(
-                show: true,
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    tint.withValues(alpha: 0.20),
-                    tint.withValues(alpha: 0.0),
-                  ],
-                ),
+              fontWeight: FontWeight.w800,
+              fontSize: size * 0.32,
+            ),
+          ),
+          if (label != null)
+            Text(
+              label!,
+              style: TextStyle(
+                fontSize: size * 0.14,
+                fontWeight: FontWeight.w700,
+                color: tint.withValues(alpha: 0.8),
               ),
             ),
-          ],
-        ),
+        ],
       ),
+    );
+  }
+}
+
+/// Marks content that Gemma wrote. The app never blurs the line between what a
+/// model generated and what a person or the database supplied.
+class AIBadge extends StatelessWidget {
+  const AIBadge({super.key, this.model = '', this.compact = false});
+
+  final String model;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Pill(
+      compact ? 'AI' : 'Gemma 4',
+      icon: Icons.auto_awesome_rounded,
+      color: scheme.primary,
     );
   }
 }
@@ -512,6 +358,7 @@ class EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context);
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 40),
@@ -519,28 +366,26 @@ class EmptyState extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 64,
-              height: 64,
+              width: 68,
+              height: 68,
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
+                color: t.colorScheme.primaryContainer,
                 shape: BoxShape.circle,
               ),
               child: Icon(icon,
-                  size: 28, color: Theme.of(context).colorScheme.primary),
+                  size: 30, color: t.colorScheme.onPrimaryContainer),
             ),
-            const SizedBox(height: 18),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
+            Gap.l,
+            Text(title,
+                textAlign: TextAlign.center, style: t.textTheme.titleLarge),
+            Gap.s,
             Text(
               message,
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium,
+              style: t.textTheme.bodyMedium
+                  ?.copyWith(color: t.colorScheme.onSurfaceVariant),
             ),
-            if (action != null) ...[const SizedBox(height: 24), action!],
+            if (action != null) ...[Gap.xl, action!],
           ],
         ),
       ),
@@ -548,32 +393,58 @@ class EmptyState extends StatelessWidget {
   }
 }
 
-class ErrorState extends StatelessWidget {
-  const ErrorState({super.key, required this.error, this.onRetry});
+/// The error state.
+///
+/// [AIException] is handled specially: when Gemma is not configured, retrying
+/// is pointless, so the user gets a setup instruction rather than a button that
+/// will fail again.
+class ErrorView extends StatelessWidget {
+  const ErrorView({super.key, required this.error, this.onRetry});
 
   final Object error;
   final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final isAI = error is AIException;
+    final isConfig = isAI && (error as AIException).isConfigError;
+
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.cloud_off_rounded, size: 40, color: AppTheme.inkFaint),
-            const SizedBox(height: 16),
-            Text('Could not load this',
-                style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
+            Icon(
+              isConfig
+                  ? Icons.key_off_rounded
+                  : isAI
+                      ? Icons.auto_awesome_outlined
+                      : Icons.cloud_off_rounded,
+              size: 40,
+              color: t.colorScheme.onSurfaceVariant,
+            ),
+            Gap.l,
+            Text(
+              isConfig
+                  ? 'The AI is not connected'
+                  : isAI
+                      ? 'Gemma could not answer'
+                      : 'Something went wrong',
+              style: t.textTheme.titleLarge,
+              textAlign: TextAlign.center,
+            ),
+            Gap.s,
             Text(
               '$error',
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall,
+              style: t.textTheme.bodySmall
+                  ?.copyWith(color: t.colorScheme.onSurfaceVariant),
             ),
-            if (onRetry != null) ...[
-              const SizedBox(height: 20),
+            // Retrying a missing API key just fails again. Don't offer it.
+            if (onRetry != null && !isConfig) ...[
+              Gap.l,
               OutlinedButton.icon(
                 onPressed: onRetry,
                 icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -594,6 +465,7 @@ class Loading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context);
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -601,11 +473,14 @@ class Loading extends StatelessWidget {
           const SizedBox(
             width: 28,
             height: 28,
-            child: CircularProgressIndicator(strokeWidth: 2.5),
+            child: CircularProgressIndicator(strokeWidth: 2.6),
           ),
           if (message != null) ...[
-            const SizedBox(height: 16),
-            Text(message!, style: Theme.of(context).textTheme.bodySmall),
+            Gap.l,
+            Text(message!,
+                textAlign: TextAlign.center,
+                style: t.textTheme.bodySmall
+                    ?.copyWith(color: t.colorScheme.onSurfaceVariant)),
           ],
         ],
       ),
@@ -613,73 +488,169 @@ class Loading extends StatelessWidget {
   }
 }
 
-/// Shows whether a piece of output came from Gemma 4 or the deterministic
-/// engine. The app should never blur that line — a student is entitled to know
-/// what wrote their exam.
-class SourceBadge extends StatelessWidget {
-  const SourceBadge(this.generatedBy, {super.key});
+/// Shown while Gemma is thinking. A model call takes seconds, not milliseconds,
+/// so a plain spinner reads as a hang — this says what is happening.
+class AIThinking extends StatelessWidget {
+  const AIThinking({super.key, this.message = 'Gemma is thinking…'});
 
-  final String generatedBy;
-
-  @override
-  Widget build(BuildContext context) {
-    final byModel = generatedBy.contains('gemma') ||
-        generatedBy.contains('ollama') ||
-        generatedBy.contains('google');
-
-    return Pill(
-      byModel ? 'Gemma 4' : 'Engine',
-      icon: byModel ? Icons.auto_awesome_rounded : Icons.functions_rounded,
-      color: byModel ? AppTheme.student : AppTheme.inkFaint,
-    );
-  }
-}
-
-/// Confidence in the twin itself. A profile built on one quiz must not be
-/// presented with the same authority as one built on fifty.
-class ModelConfidenceNote extends StatelessWidget {
-  const ModelConfidenceNote({
-    super.key,
-    required this.confidence,
-    required this.dataPoints,
-  });
-
-  final double confidence;
-  final int dataPoints;
+  final String message;
 
   @override
   Widget build(BuildContext context) {
-    if (confidence > 0.75) return const SizedBox.shrink();
-
-    final message = dataPoints == 0
-        ? 'This profile is not measured yet — every value below is a placeholder. '
-            'Take an assessment and it becomes real.'
-        : 'Built on $dataPoints data point${dataPoints == 1 ? '' : 's'}. '
-            'Treat it as a first sketch, not a verdict — it sharpens with every assessment.';
-
-    return Container(
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: AppTheme.warning.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.warning.withValues(alpha: 0.25)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final t = Theme.of(context);
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.info_outline_rounded, size: 16, color: AppTheme.warning),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              message,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: const Color(0xFF8A5A00),
-                    height: 1.4,
-                  ),
-            ),
+          _Pulse(color: t.colorScheme.primary),
+          Gap.l,
+          Text(message, style: t.textTheme.titleMedium),
+          Gap.xs,
+          Text(
+            'This takes a few seconds.',
+            style: t.textTheme.bodySmall
+                ?.copyWith(color: t.colorScheme.onSurfaceVariant),
           ),
         ],
       ),
     );
   }
+}
+
+class _Pulse extends StatefulWidget {
+  const _Pulse({required this.color});
+  final Color color;
+
+  @override
+  State<_Pulse> createState() => _PulseState();
+}
+
+class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScaleTransition(
+      scale: Tween(begin: 0.85, end: 1.12)
+          .animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
+      child: FadeTransition(
+        opacity: Tween(begin: 0.6, end: 1.0)
+            .animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
+        child: Container(
+          width: 56,
+          height: 56,
+          decoration: BoxDecoration(
+            color: widget.color.withValues(alpha: 0.15),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(Icons.auto_awesome_rounded,
+              color: widget.color, size: 26),
+        ),
+      ),
+    );
+  }
+}
+
+/// Staggered entry. Cheap polish that makes a list feel considered rather than
+/// dumped on the screen.
+class Reveal extends StatelessWidget {
+  const Reveal({super.key, required this.child, this.index = 0});
+
+  final Widget child;
+  final int index;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: Duration(milliseconds: 320 + (index.clamp(0, 8) * 55)),
+      curve: Curves.easeOutCubic,
+      builder: (_, v, child) => Opacity(
+        opacity: v.clamp(0.0, 1.0),
+        child: Transform.translate(offset: Offset(0, (1 - v) * 14), child: child),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// A button that shows its own spinner while its action is in flight, and
+/// cannot be double-tapped.
+class BusyButton extends StatefulWidget {
+  const BusyButton({
+    super.key,
+    required this.onPressed,
+    required this.label,
+    this.icon,
+    this.expand = true,
+  });
+
+  final Future<void> Function() onPressed;
+  final String label;
+  final IconData? icon;
+  final bool expand;
+
+  @override
+  State<BusyButton> createState() => _BusyButtonState();
+}
+
+class _BusyButtonState extends State<BusyButton> {
+  bool _busy = false;
+
+  Future<void> _run() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.onPressed();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final button = FilledButton.icon(
+      onPressed: _busy ? null : _run,
+      icon: _busy
+          ? const SizedBox(
+              width: 17,
+              height: 17,
+              child: CircularProgressIndicator(strokeWidth: 2.2),
+            )
+          : Icon(widget.icon ?? Icons.arrow_forward_rounded, size: 18),
+      label: Text(_busy ? 'Working…' : widget.label),
+    );
+
+    return widget.expand ? SizedBox(width: double.infinity, child: button) : button;
+  }
+}
+
+/// Show an error as a snack bar, with the AI case worded correctly.
+void showError(BuildContext context, Object error) {
+  final scheme = Theme.of(context).colorScheme;
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text('$error'),
+        backgroundColor: scheme.errorContainer,
+        showCloseIcon: true,
+        duration: const Duration(seconds: 6),
+      ),
+    );
+}
+
+void showDone(BuildContext context, String message) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
 }

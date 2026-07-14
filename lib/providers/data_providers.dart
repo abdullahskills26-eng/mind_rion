@@ -1,17 +1,17 @@
-import 'dart:io';
-
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/ai_service.dart';
 import '../core/api_client.dart';
-import '../models/coach_models.dart';
 import '../models/models.dart';
 
-/// Every server call the three products make, in one place.
+/// Every server call the three products make.
 ///
-/// Screens depend on the providers below, never on ApiClient directly — which is
-/// what keeps a teacher screen from being able to call a parent endpoint by
-/// accident, and makes every list refreshable with `ref.invalidate`.
+/// Screens depend on the providers below, never on ApiClient directly. Anything
+/// AI-powered goes through [AIService] — see `core/ai_service.dart`.
 final _api = ApiClient.instance;
+final ai = AIService.instance;
 
 Map<String, dynamic> _map(dynamic v) => Map<String, dynamic>.from(v as Map);
 List<Map<String, dynamic>> _list(dynamic v) => (v as List? ?? [])
@@ -20,213 +20,142 @@ List<Map<String, dynamic>> _list(dynamic v) => (v as List? ?? [])
     .toList();
 
 // ===========================================================================
-// Student
+// Theme mode — the dark/light switch, persisted
 // ===========================================================================
 
-class StudentDashboard {
-  const StudentDashboard({
-    required this.dna,
-    required this.forecasts,
-    required this.misconceptions,
-    required this.wellbeing,
-    required this.snapshot,
-    this.motivation = '',
-    this.activePaperId,
-  });
+class ThemeModeNotifier extends StateNotifier<ThemeMode> {
+  ThemeModeNotifier() : super(ThemeMode.system) {
+    _restore();
+  }
 
-  final LearningDNA dna;
-  final List<Forecast> forecasts;
-  final List<Misconception> misconceptions;
-  final Wellbeing wellbeing;
-  final Map<String, dynamic> snapshot;
-  final String motivation;
-  final String? activePaperId;
+  static const _key = 'mindrion.theme_mode';
 
-  int get conceptsTracked => (snapshot['concepts_tracked'] as num?)?.toInt() ?? 0;
-  int get conceptsMastered => (snapshot['concepts_mastered'] as num?)?.toInt() ?? 0;
-  int get attempts => (snapshot['attempts_total'] as num?)?.toInt() ?? 0;
-  int get minutesThisWeek =>
-      (snapshot['minutes_last_7_days'] as num?)?.toInt() ?? 0;
-  int get streak => (snapshot['study_streak_days'] as num?)?.toInt() ?? 0;
-  double get averageAccuracy =>
-      (snapshot['average_accuracy'] as num?)?.toDouble() ?? 0;
+  Future<void> _restore() async {
+    final prefs = await SharedPreferences.getInstance();
+    state = switch (prefs.getString(_key)) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
+  }
 
-  List<Map<String, dynamic>> get weakConcepts => _list(snapshot['weak_concepts']);
-  List<Map<String, dynamic>> get strongConcepts =>
-      _list(snapshot['strong_concepts']);
-  List<Map<String, dynamic>> get recentScores => _list(snapshot['recent_scores']);
+  Future<void> set(ThemeMode mode) async {
+    state = mode;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_key, mode.name);
+  }
 
-  /// A brand-new student. The UI must say "we don't know you yet" rather than
-  /// showing ten neutral 50% bars as if they were measurements.
-  bool get isEmpty => attempts == 0 && conceptsTracked == 0;
-
-  /// The single most urgent thing, or null if nothing is urgent.
-  Forecast? get mostUrgent =>
-      forecasts.where((f) => f.needsAttention).firstOrNull;
-
-  factory StudentDashboard.fromJson(Map<String, dynamic> json) => StudentDashboard(
-        dna: LearningDNA.fromJson(_map(json['dna'])),
-        forecasts: _list(json['forecasts']).map(Forecast.fromJson).toList(),
-        misconceptions:
-            _list(json['misconceptions']).map(Misconception.fromJson).toList(),
-        wellbeing: Wellbeing.fromJson(_map(json['wellbeing'])),
-        snapshot: _map(json['snapshot']),
-        motivation: json['motivation'] as String? ?? '',
-        activePaperId: json['active_paper_id'] as String?,
+  Future<void> toggle() => set(
+        state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark,
       );
 }
 
+final themeModeProvider =
+    StateNotifierProvider<ThemeModeNotifier, ThemeMode>((_) => ThemeModeNotifier());
+
+// ===========================================================================
+// Student
+// ===========================================================================
+
 final studentDashboardProvider = FutureProvider<StudentDashboard>((ref) async {
-  final json = await _api.get('/student/dashboard');
-  return StudentDashboard.fromJson(_map(json));
+  return StudentDashboard.fromJson(_map(await _api.get('/student/dashboard')));
 });
 
-final studentDnaProvider = FutureProvider<LearningDNA>((ref) async {
-  final json = await _api.get('/student/dna');
-  return LearningDNA.fromJson(_map(json));
+final studentClassesProvider = FutureProvider<List<StudentClass>>((ref) async {
+  return _list(await _api.get('/student/classes'))
+      .map(StudentClass.fromJson)
+      .toList();
 });
 
-final forecastsProvider = FutureProvider<List<Forecast>>((ref) async {
-  final json = await _api.get('/student/forecasts');
-  return _list(json).map(Forecast.fromJson).toList();
+final classTopicsProvider =
+    FutureProvider.family<List<Topic>, String>((ref, classId) async {
+  return _list(await _api.get('/student/classes/$classId/topics'))
+      .map(Topic.fromJson)
+      .toList();
 });
 
-/// The Memory Timeline: learned → forgot → revised → mastered, with real dates.
-final timelineProvider = FutureProvider<Map<String, dynamic>>((ref) async {
-  return _map(await _api.get('/student/timeline'));
+final studentAssignmentsProvider = FutureProvider<List<Assignment>>((ref) async {
+  return _list(await _api.get('/student/assignments'))
+      .map(Assignment.fromJson)
+      .toList();
 });
 
-final classesProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
-  return _list(await _api.get('/student/classes'));
+final assignmentDetailProvider =
+    FutureProvider.family<Map<String, dynamic>, String>((ref, id) async {
+  return _map(await _api.get('/student/assignments/$id'));
 });
 
-/// Teacher-assigned assessments, discovered through the student's enrolments.
-final assignedPapersProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
-  return _list(await _api.get('/student/papers/assigned'));
+final studentSubmissionsProvider = FutureProvider<List<Submission>>((ref) async {
+  return _list(await _api.get('/student/submissions'))
+      .map(Submission.fromJson)
+      .toList();
 });
 
-final notesProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
-  return _list(await _api.get('/student/notes'));
-});
+final assessmentHistoryProvider =
+    FutureProvider<List<AssessmentSummary>>((ref) => ai.assessmentHistory());
 
-/// Actions a student takes. Not a provider — these mutate, then invalidate.
+final latestStudyPlanProvider =
+    FutureProvider<StudyPlan?>((ref) => ai.latestStudyPlan());
+
+final chatHistoryProvider =
+    FutureProvider<List<ChatMessage>>((ref) => ai.chatHistory());
+
 class StudentActions {
   const StudentActions(this.ref);
   final Ref ref;
 
-  Future<Paper> generatePaper({
-    String subject = 'Mixed',
-    int questionCount = 8,
-    String paperType = 'dream_exam',
-  }) async {
-    final json = await _api.post('/student/papers/generate', body: {
-      'subject': subject,
-      'question_count': questionCount,
-      'paper_type': paperType,
-    });
-    return Paper.fromJson(_map(json));
-  }
-
-  Future<Paper> loadPaper(String paperId) async {
-    return Paper.fromJson(_map(await _api.get('/student/papers/$paperId')));
-  }
-
-  /// The call that rebuilds the twin. Everything downstream is invalidated.
-  Future<AttemptResult> submit(
-    String paperId,
-    List<int> answers, {
-    int durationSeconds = 0,
-  }) async {
-    final json = await _api.post('/student/papers/$paperId/submit', body: {
-      'answers': answers,
-      'duration_seconds': durationSeconds,
-    });
-
+  Future<StudentClass> joinClass(String code) async {
+    final json =
+        await _api.post('/student/classes/join', body: {'join_code': code});
     ref
       ..invalidate(studentDashboardProvider)
-      ..invalidate(studentDnaProvider)
-      ..invalidate(forecastsProvider)
-      ..invalidate(timelineProvider)
-      ..invalidate(assignedPapersProvider);
-
-    return AttemptResult.fromJson(_map(json));
-  }
-
-  Future<StudyPlan> plan(int availableMinutes) async {
-    final json = await _api.post('/student/plan', body: {
-      'available_minutes': availableMinutes,
-    });
-    return StudyPlan.fromJson(_map(json));
-  }
-
-  Future<void> logSession({
-    required int actualMinutes,
-    String? planId,
-    String? subject,
-    String? concept,
-    String activity = 'study',
-    int plannedMinutes = 0,
-    int? selfRating,
-  }) async {
-    await _api.post('/student/sessions', body: {
-      'actual_minutes': actualMinutes,
-      'planned_minutes': plannedMinutes,
-      'activity': activity,
-      if (planId != null) 'plan_id': planId,
-      if (subject != null) 'subject': subject,
-      if (concept != null) 'concept': concept,
-      if (selfRating != null) 'self_rating': selfRating,
-    });
-    ref.invalidate(studentDashboardProvider);
-  }
-
-  Future<Map<String, dynamic>> explain(String concept, {String subject = ''}) async {
-    return _map(await _api.post('/student/explain',
-        body: {'concept': concept, 'subject': subject}));
-  }
-
-  Future<Map<String, dynamic>> classroom(String topic, {int minutes = 10}) async {
-    return _map(await _api.post('/student/classroom',
-        body: {'topic': topic, 'minutes': minutes}));
-  }
-
-  Future<GradePrediction> predict({
-    int daysUntilExam = 30,
-    int dailyMinutes = 30,
-  }) async {
-    final json = await _api.post('/student/prediction', body: {
-      'days_until_exam': daysUntilExam,
-      'daily_minutes': dailyMinutes,
-    });
-    return GradePrediction.fromJson(_map(json));
-  }
-
-  Future<Map<String, dynamic>> uploadNote(File image, {String subject = 'General'}) async {
-    final json = await _api.uploadImage(
-      '/student/notes/upload',
-      image,
-      fields: {'subject': subject},
-    );
-    ref.invalidate(notesProvider);
-    ref.invalidate(studentDashboardProvider);
-    return _map(json);
-  }
-
-  Future<Map<String, dynamic>> joinClass(String code) async {
-    final json = await _api.post('/student/classes/join', body: {'join_code': code});
-    ref
-      ..invalidate(classesProvider)
-      ..invalidate(studentDashboardProvider)
-      ..invalidate(assignedPapersProvider);
-    return _map(json);
+      ..invalidate(studentClassesProvider)
+      ..invalidate(studentAssignmentsProvider);
+    return StudentClass.fromJson(_map(json));
   }
 
   Future<void> leaveClass(String classId) async {
     await _api.delete('/student/classes/$classId');
     ref
-      ..invalidate(classesProvider)
       ..invalidate(studentDashboardProvider)
-      ..invalidate(assignedPapersProvider);
+      ..invalidate(studentClassesProvider)
+      ..invalidate(studentAssignmentsProvider);
+  }
+
+  /// Submit an answer. Gemma grades it before this returns. Everything the
+  /// score feeds into is invalidated so the UI cannot show a stale figure.
+  Future<Submission> submit(String assignmentId, String answer) async {
+    final result = await ai.submitAssignment(assignmentId, answer);
+    ref
+      ..invalidate(studentDashboardProvider)
+      ..invalidate(studentAssignmentsProvider)
+      ..invalidate(studentSubmissionsProvider)
+      ..invalidate(assignmentDetailProvider(assignmentId));
+    return result;
+  }
+
+  Future<StudyPlan> createPlan({
+    required List<String> subjects,
+    List<String> weakSubjects = const [],
+    double dailyHours = 2,
+    DateTime? examDate,
+    String? goals,
+  }) async {
+    final plan = await ai.createStudyPlan(
+      subjects: subjects,
+      weakSubjects: weakSubjects,
+      dailyHours: dailyHours,
+      examDate: examDate,
+      goals: goals,
+    );
+    ref.invalidate(latestStudyPlanProvider);
+    return plan;
+  }
+
+  Future<void> refreshAfterAssessment() async {
+    ref
+      ..invalidate(studentDashboardProvider)
+      ..invalidate(assessmentHistoryProvider);
   }
 }
 
@@ -236,161 +165,191 @@ final studentActionsProvider = Provider(StudentActions.new);
 // Teacher
 // ===========================================================================
 
-class TeacherDashboard {
-  const TeacherDashboard({
-    required this.classes,
-    required this.totalStudents,
-    required this.insights,
-  });
-
-  final List<SchoolClass> classes;
-  final int totalStudents;
-
-  /// The one or two things that change what the teacher does tomorrow.
-  final Map<String, dynamic> insights;
-
-  String get headline => insights['headline'] as String? ?? '';
-  List<Map<String, dynamic>> get reteach => _list(insights['reteach']);
-  List<Map<String, dynamic>> get groups => _list(insights['intervention_groups']);
-  List<String> get doingWell =>
-      (insights['doing_well'] as List?)?.map((e) => '$e').toList() ?? const [];
-
-  bool get isEmpty => classes.isEmpty;
-
-  factory TeacherDashboard.fromJson(Map<String, dynamic> json) => TeacherDashboard(
-        classes: _list(json['classes']).map(SchoolClass.fromJson).toList(),
-        totalStudents: (json['total_students'] as num?)?.toInt() ?? 0,
-        insights: _map(json['insights']),
-      );
-}
-
-class ClassDetail {
-  const ClassDetail({
-    required this.schoolClass,
-    required this.heatmap,
-    required this.roster,
-    required this.insights,
-  });
-
-  final SchoolClass schoolClass;
-
-  /// Sorted worst-first by the database, because the worst concept IS the news.
-  final List<HeatmapRow> heatmap;
-  final List<RosterEntry> roster;
-  final Map<String, dynamic> insights;
-
-  String get headline => insights['headline'] as String? ?? '';
-  List<Map<String, dynamic>> get reteach => _list(insights['reteach']);
-  List<Map<String, dynamic>> get groups => _list(insights['intervention_groups']);
-
-  factory ClassDetail.fromJson(Map<String, dynamic> json) => ClassDetail(
-        schoolClass: SchoolClass.fromJson(_map(json['class_info'])),
-        heatmap: _list(json['heatmap']).map(HeatmapRow.fromJson).toList(),
-        roster: _list(json['roster']).map(RosterEntry.fromJson).toList(),
-        insights: _map(json['insights']),
-      );
-}
-
 final teacherDashboardProvider = FutureProvider<TeacherDashboard>((ref) async {
   return TeacherDashboard.fromJson(_map(await _api.get('/teacher/dashboard')));
 });
 
-final classDetailProvider =
-    FutureProvider.family<ClassDetail, String>((ref, classId) async {
-  return ClassDetail.fromJson(_map(await _api.get('/teacher/classes/$classId')));
+final teacherClassProvider =
+    FutureProvider.family<SchoolClass, String>((ref, classId) async {
+  return SchoolClass.fromJson(_map(await _api.get('/teacher/classes/$classId')));
 });
 
-final studentDetailProvider =
+final teacherTopicsProvider =
+    FutureProvider.family<List<Topic>, String>((ref, classId) async {
+  return _list(await _api.get('/teacher/classes/$classId/topics'))
+      .map(Topic.fromJson)
+      .toList();
+});
+
+final teacherAssignmentsProvider =
+    FutureProvider.family<List<Assignment>, String>((ref, classId) async {
+  return _list(await _api.get('/teacher/classes/$classId/assignments'))
+      .map(Assignment.fromJson)
+      .toList();
+});
+
+final classStudentsProvider =
+    FutureProvider.family<List<ClassMember>, String>((ref, classId) async {
+  return _list(await _api.get('/teacher/classes/$classId/students'))
+      .map(ClassMember.fromJson)
+      .toList();
+});
+
+final assignmentSubmissionsProvider =
+    FutureProvider.family<List<Submission>, String>((ref, assignmentId) async {
+  return _list(await _api.get('/teacher/assignments/$assignmentId/submissions'))
+      .map(Submission.fromJson)
+      .toList();
+});
+
+/// The last report Gemma wrote for this class. Null when none exists yet — that
+/// is an empty state, not an error.
+final classReportProvider =
+    FutureProvider.family<ClassReport?, String>((ref, classId) {
+  return ai.latestClassReport(classId);
+});
+
+final teacherStudentProvider =
     FutureProvider.family<Map<String, dynamic>, String>((ref, studentId) async {
   return _map(await _api.get('/teacher/students/$studentId'));
-});
-
-final lessonPlansProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
-  return _list(await _api.get('/teacher/lesson-plans'));
 });
 
 class TeacherActions {
   const TeacherActions(this.ref);
   final Ref ref;
 
+  void _refreshDash() => ref.invalidate(teacherDashboardProvider);
+
   Future<SchoolClass> createClass({
     required String name,
     required String subject,
+    String? description,
     String? gradeLevel,
   }) async {
     final json = await _api.post('/teacher/classes', body: {
       'name': name,
       'subject': subject,
-      if (gradeLevel != null && gradeLevel.isNotEmpty) 'grade_level': gradeLevel,
+      if (description?.trim().isNotEmpty == true) 'description': description,
+      if (gradeLevel?.trim().isNotEmpty == true) 'grade_level': gradeLevel,
     });
-    ref.invalidate(teacherDashboardProvider);
+    _refreshDash();
     return SchoolClass.fromJson(_map(json));
   }
 
-  Future<void> archiveClass(String classId) async {
+  Future<SchoolClass> updateClass(
+    String classId, {
+    String? name,
+    String? subject,
+    String? description,
+    String? gradeLevel,
+  }) async {
+    final json = await _api.patch('/teacher/classes/$classId', body: {
+      if (name != null) 'name': name,
+      if (subject != null) 'subject': subject,
+      if (description != null) 'description': description,
+      if (gradeLevel != null) 'grade_level': gradeLevel,
+    });
+    _refreshDash();
+    ref.invalidate(teacherClassProvider(classId));
+    return SchoolClass.fromJson(_map(json));
+  }
+
+  Future<void> deleteClass(String classId) async {
     await _api.delete('/teacher/classes/$classId');
-    ref.invalidate(teacherDashboardProvider);
+    _refreshDash();
   }
 
-  Future<Map<String, dynamic>> lessonPlan({
-    required String topic,
-    String? classId,
-    int minutes = 40,
-    String classLevel = 'secondary',
-  }) async {
-    final json = await _api.post('/teacher/lesson-plan', body: {
-      'topic': topic,
-      'minutes': minutes,
-      'class_level': classLevel,
-      if (classId != null) 'class_id': classId,
-    });
-    ref.invalidate(lessonPlansProvider);
-    return _map(json);
-  }
+  // ---- Topics ----
 
-  Future<void> deleteLessonPlan(String planId) async {
-    await _api.delete('/teacher/lesson-plans/$planId');
-    ref.invalidate(lessonPlansProvider);
-  }
-
-  /// Generate a paper aimed at the CLASS's measured gaps, not the syllabus order.
-  Future<Map<String, dynamic>> assignPaper({
-    required String classId,
-    String subject = 'Mixed',
-    int questionCount = 10,
-    String? title,
-  }) async {
-    final json = await _api.post('/teacher/papers/assign', body: {
-      'class_id': classId,
-      'subject': subject,
-      'question_count': questionCount,
-      'target_class_weaknesses': true,
-      if (title != null && title.isNotEmpty) 'title': title,
-    });
-    ref.invalidate(classDetailProvider(classId));
-    return _map(json);
-  }
-
-  /// Upload a teacher-authored assessment to a class.
-  /// Questions contain text, options, correct_index, and optional topic/difficulty.
-  Future<Map<String, dynamic>> uploadAssessment({
-    required String classId,
+  Future<Topic> createTopic(
+    String classId, {
     required String title,
-    required String subject,
-    required List<Map<String, dynamic>> questions,
-    int timeLimitMinutes = 30,
-    String? rationale,
+    String content = '',
+    String? resourceUrl,
   }) async {
-    final json = await _api.post('/teacher/papers/upload', body: {
-      'class_id': classId,
+    final json = await _api.post('/teacher/classes/$classId/topics', body: {
       'title': title,
-      'subject': subject,
-      'questions': questions,
-      'time_limit_minutes': timeLimitMinutes,
-      if (rationale != null && rationale.isNotEmpty) 'rationale': rationale,
+      'content': content,
+      if (resourceUrl?.trim().isNotEmpty == true) 'resource_url': resourceUrl,
     });
-    ref.invalidate(classDetailProvider(classId));
-    return _map(json);
+    ref.invalidate(teacherTopicsProvider(classId));
+    _refreshDash();
+    return Topic.fromJson(_map(json));
+  }
+
+  Future<Topic> updateTopic(
+    String topicId,
+    String classId, {
+    String? title,
+    String? content,
+    String? resourceUrl,
+  }) async {
+    final json = await _api.patch('/teacher/topics/$topicId', body: {
+      if (title != null) 'title': title,
+      if (content != null) 'content': content,
+      if (resourceUrl != null) 'resource_url': resourceUrl,
+    });
+    ref.invalidate(teacherTopicsProvider(classId));
+    return Topic.fromJson(_map(json));
+  }
+
+  Future<void> deleteTopic(String topicId, String classId) async {
+    await _api.delete('/teacher/topics/$topicId');
+    ref.invalidate(teacherTopicsProvider(classId));
+    _refreshDash();
+  }
+
+  // ---- Assignments ----
+
+  Future<Assignment> createAssignment(
+    String classId, {
+    required String title,
+    String instructions = '',
+    String? topicId,
+    DateTime? dueAt,
+    int maxPoints = 100,
+  }) async {
+    final json = await _api.post('/teacher/classes/$classId/assignments', body: {
+      'title': title,
+      'instructions': instructions,
+      'max_points': maxPoints,
+      if (topicId != null) 'topic_id': topicId,
+      if (dueAt != null) 'due_at': dueAt.toUtc().toIso8601String(),
+    });
+    ref.invalidate(teacherAssignmentsProvider(classId));
+    _refreshDash();
+    return Assignment.fromJson(_map(json));
+  }
+
+  Future<Assignment> updateAssignment(
+    String assignmentId,
+    String classId, {
+    String? title,
+    String? instructions,
+    DateTime? dueAt,
+    int? maxPoints,
+  }) async {
+    final json = await _api.patch('/teacher/assignments/$assignmentId', body: {
+      if (title != null) 'title': title,
+      if (instructions != null) 'instructions': instructions,
+      if (dueAt != null) 'due_at': dueAt.toUtc().toIso8601String(),
+      if (maxPoints != null) 'max_points': maxPoints,
+    });
+    ref.invalidate(teacherAssignmentsProvider(classId));
+    return Assignment.fromJson(_map(json));
+  }
+
+  Future<void> deleteAssignment(String assignmentId, String classId) async {
+    await _api.delete('/teacher/assignments/$assignmentId');
+    ref.invalidate(teacherAssignmentsProvider(classId));
+    _refreshDash();
+  }
+
+  /// Ask Gemma to read every submission and say who is weak, in what, and why.
+  Future<ClassReport> generateReport(String classId) async {
+    final report = await ai.generateClassReport(classId);
+    ref.invalidate(classReportProvider(classId));
+    return report;
   }
 }
 
@@ -404,21 +363,17 @@ final childrenProvider = FutureProvider<List<Child>>((ref) async {
   return _list(await _api.get('/parent/children')).map(Child.fromJson).toList();
 });
 
-final childReportProvider =
-    FutureProvider.family<ChildReport, String>((ref, studentId) async {
-  return ChildReport.fromJson(_map(await _api.get('/parent/children/$studentId')));
+final childProgressProvider =
+    FutureProvider.family<ChildProgress, String>((ref, studentId) async {
+  return ChildProgress.fromJson(
+      _map(await _api.get('/parent/children/$studentId/progress')));
 });
 
-final childGrowthProvider =
-    FutureProvider.family<List<Map<String, dynamic>>, String>((ref, studentId) async {
-  final json = _map(await _api.get('/parent/children/$studentId/growth'));
-  return _list(json['history']);
-});
-
-final childWellbeingProvider =
-    FutureProvider.family<Wellbeing, String>((ref, studentId) async {
-  return Wellbeing.fromJson(
-      _map(await _api.get('/parent/children/$studentId/wellbeing')));
+/// Gemma's last summary for this child. Null when none exists yet.
+final parentSummaryProvider =
+    FutureProvider.family<ParentSummary?, ({String studentId, String period})>(
+        (ref, args) {
+  return ai.latestParentSummary(args.studentId, period: args.period);
 });
 
 class ParentActions {
@@ -439,102 +394,16 @@ class ParentActions {
     ref.invalidate(childrenProvider);
   }
 
-  Future<ChildReport> generateReport(String studentId, {String period = 'week'}) async {
-    final json = await _api.post('/parent/children/$studentId/report',
-        body: {'period': period});
-    ref.invalidate(childReportProvider(studentId));
-    return ChildReport.fromJson(_map(json));
+  /// Gemma turns the child's performance into plain language and one thing to
+  /// do at home this week.
+  Future<ParentSummary> generateSummary(
+    String studentId, {
+    String period = 'week',
+  }) async {
+    final summary = await ai.generateParentSummary(studentId, period: period);
+    ref.invalidate(parentSummaryProvider((studentId: studentId, period: period)));
+    return summary;
   }
 }
 
 final parentActionsProvider = Provider(ParentActions.new);
-
-// ===========================================================================
-// System — is Gemma actually up?
-// ===========================================================================
-
-// ===========================================================================
-// Coach Module
-// ===========================================================================
-
-class CoachActions {
-  const CoachActions(this.ref);
-  final Ref ref;
-
-  Future<CoachDashboardData> getDashboard() async {
-    final json = await _api.get('/coach/dashboard');
-    return CoachDashboardData.fromJson(_map(json));
-  }
-
-  Future<CoachChatData> chat(String message, {String? concept}) async {
-    final json = await _api.post('/coach/chat', body: {
-      'message': message,
-      if (concept != null) 'concept': concept,
-    });
-    return CoachChatData.fromJson(_map(json));
-  }
-
-  Future<CoachLessonData> startLesson(String topic, {int minutes = 15}) async {
-    final json = await _api.post('/coach/start-lesson', body: {
-      'topic': topic,
-      'minutes': minutes,
-    });
-    return CoachLessonData.fromJson(_map(json));
-  }
-
-  Future<CoachPracticeData> generatePractice(String concept, {String difficulty = 'auto', int count = 5}) async {
-    final json = await _api.post('/coach/practice', body: {
-      'concept': concept,
-      'difficulty': difficulty,
-      'count': count,
-    });
-    return CoachPracticeData.fromJson(_map(json));
-  }
-
-  Future<CoachFlashcardData> generateFlashcards(String concept, {int count = 5}) async {
-    final json = await _api.post('/coach/flashcards', body: {
-      'concept': concept,
-      'count': count,
-    });
-    return CoachFlashcardData.fromJson(_map(json));
-  }
-
-  Future<CoachStudyPlanData> createStudyPlan({int days = 7, int minutesPerDay = 30}) async {
-    final json = await _api.post('/coach/study-plan', body: {
-      'days': days,
-      'minutes_per_day': minutesPerDay,
-    });
-    return CoachStudyPlanData.fromJson(_map(json));
-  }
-
-  Future<CoachWhiteboardData> generateWhiteboard(String concept, {int steps = 5}) async {
-    final json = await _api.post('/coach/whiteboard', body: {
-      'concept': concept,
-      'steps': steps,
-    });
-    return CoachWhiteboardData.fromJson(_map(json));
-  }
-
-  Future<Map<String, dynamic>> createDreamExam(List<String> concepts, {int count = 10, int minutes = 20}) async {
-    return _map(await _api.post('/coach/dream-exam', body: {
-      'concepts': concepts,
-      'question_count': count,
-      'minutes': minutes,
-    }));
-  }
-
-  Future<List<CoachHistoryEntry>> getHistory({int limit = 20}) async {
-    final json = await _api.get('/coach/history', query: {'limit': '$limit'});
-    return (json as List).map((e) => CoachHistoryEntry.fromJson(_map(e))).toList();
-  }
-}
-
-final coachActionsProvider = Provider(CoachActions.new);
-
-final coachDashboardProvider = FutureProvider<CoachDashboardData>((ref) async {
-  return ref.read(coachActionsProvider).getDashboard();
-});
-
-final modelHealthProvider = FutureProvider<Map<String, dynamic>>((ref) async {
-  return _map(await _api.get('/health/model'));
-});

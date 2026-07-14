@@ -1,11 +1,9 @@
 name: mind_rion
-description: "Mindrion — an AI digital twin of how a student thinks."
+description: "Mindrion — an AI education platform powered by Gemma 4."
 publish_to: 'none'
-version: 2.0.0+1
+version: 3.0.0+1
 
 environment:
-  # Matches the Dart shipped with Flutter 3.41 (Dart 3.11). The previous value
-  # (^3.12.2) was ahead of the installed SDK, so `pub get` could never resolve.
   sdk: ">=3.5.0 <4.0.0"
 
 dependencies:
@@ -22,14 +20,8 @@ dependencies:
   # Network
   http: ^1.2.2
 
-  # Session persistence
+  # Session + theme-mode persistence
   shared_preferences: ^2.3.3
-
-  # Charts: the DNA radar, the growth curve, the class heatmap
-  fl_chart: ^0.69.2
-
-  # The AI Whiteboard
-  image_picker: ^1.1.2
 
   google_fonts: ^6.2.1
   intl: ^0.19.0

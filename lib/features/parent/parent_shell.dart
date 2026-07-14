@@ -11,8 +11,9 @@ import 'link_child_screen.dart';
 import 'parent_home.dart';
 import 'parent_widgets.dart';
 
-/// The parent product's routes, hung off `/parent` by the router.
-final List<RouteBase> parentRoutes = [
+/// Everything under `/parent`. Mounted as children of the shell route, so the
+/// guard that keeps a teacher out of the parent product covers them for free.
+final List<RouteBase> parentRoutes = <RouteBase>[
   GoRoute(
     path: 'children/:studentId',
     builder: (context, state) => ChildDetailScreen(
@@ -21,14 +22,16 @@ final List<RouteBase> parentRoutes = [
   ),
   GoRoute(
     path: 'link',
-    builder: (context, state) => const LinkChildScreen(),
+    builder: (_, __) => const LinkChildScreen(),
   ),
 ];
 
-/// The narrowest of the three shells, deliberately.
+/// The parent product.
 ///
-/// A parent gets growth, wellbeing, and one thing to do this week. There is no
-/// tab here for marks, because there is no marks screen to put in it.
+/// Two tabs, and that is the whole app: the children you are linked to, and
+/// you. There is no marks tab, no ranking tab and no league table, because a
+/// parent's question is not "what did they score" — it is "how are they doing,
+/// and what can I do about it".
 class ParentShell extends ConsumerStatefulWidget {
   const ParentShell({super.key});
 
@@ -42,17 +45,17 @@ class _ParentShellState extends ConsumerState<ParentShell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      // IndexedStack, so a scroll position survives a trip to the Profile tab.
       body: IndexedStack(
         index: _index,
         children: const [
           ParentHome(),
-          _WellbeingTab(),
-          _SettingsTab(),
+          _ProfileTab(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (value) => setState(() => _index = value),
+        onDestinationSelected: (i) => setState(() => _index = i),
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.family_restroom_outlined),
@@ -60,14 +63,9 @@ class _ParentShellState extends ConsumerState<ParentShell> {
             label: 'Children',
           ),
           NavigationDestination(
-            icon: Icon(Icons.favorite_outline_rounded),
-            selectedIcon: Icon(Icons.favorite_rounded),
-            label: 'Wellbeing',
-          ),
-          NavigationDestination(
             icon: Icon(Icons.person_outline_rounded),
             selectedIcon: Icon(Icons.person_rounded),
-            label: 'You',
+            label: 'Profile',
           ),
         ],
       ),
@@ -75,153 +73,125 @@ class _ParentShellState extends ConsumerState<ParentShell> {
   }
 }
 
-/// Wellbeing for every child in one place — the burnout detector, given a room
-/// of its own rather than being buried in a report.
-class _WellbeingTab extends ConsumerWidget {
-  const _WellbeingTab();
+// ---------------------------------------------------------------------------
+// Profile
+// ---------------------------------------------------------------------------
+
+class _ProfileTab extends ConsumerWidget {
+  const _ProfileTab();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final children = ref.watch(childrenProvider);
-
-    Future<void> refresh() async {
-      ref.invalidate(childrenProvider);
-      for (final child in children.valueOrNull ?? const []) {
-        ref.invalidate(childWellbeingProvider(child.id));
-      }
-    }
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Wellbeing')),
-      body: children.when(
-        loading: () => const Loading(),
-        error: (error, _) => PullToRefresh(
-          onRefresh: refresh,
-          child: ErrorState(error: error, onRetry: refresh),
-        ),
-        data: (list) => PullToRefresh(
-          onRefresh: refresh,
-          child: list.isEmpty
-              ? EmptyState(
-                  icon: Icons.favorite_outline_rounded,
-                  title: 'Nobody to check in on yet',
-                  message:
-                      'Once you link a child, Mindrion watches for the signals '
-                      'of burnout — late-night cramming, a run of frustration, '
-                      'effort going up while results go down — and tells you '
-                      'here, before it becomes a problem.',
-                  action: ElevatedButton.icon(
-                    onPressed: () => context.push('/parent/link'),
-                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                    label: const Text('Link a child'),
-                  ),
-                )
-              : Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'How they are holding up',
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                      Gap.s,
-                      Text(
-                        'Not how they are performing. How they are coping.',
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
-                      Gap.xl,
-                      for (final child in list) ...[
-                        ChildWellbeingTile(child: child),
-                        Gap.xl,
-                      ],
-                    ],
-                  ),
-                ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SettingsTab extends ConsumerWidget {
-  const _SettingsTab();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
     final user = ref.watch(currentUserProvider);
-    final text = Theme.of(context).textTheme;
+    final mode = ref.watch(themeModeProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('You')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Panel(
+      appBar: AppBar(title: const Text('Profile')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 48),
+        children: [
+          Reveal(
+            child: Panel(
+              padding: const EdgeInsets.all(22),
               child: Row(
                 children: [
-                  ChildAvatar(user?.initials ?? '?'),
+                  ChildAvatar(user?.initials ?? '?', size: 58),
                   Gap.l,
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(user?.name ?? 'Parent', style: text.titleLarge),
+                        Text(
+                          user?.name.isNotEmpty == true ? user!.name : 'Parent',
+                          style: t.textTheme.titleLarge,
+                        ),
                         if (user != null && user.email.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(user.email, style: text.bodySmall),
+                          const SizedBox(height: 3),
+                          Text(
+                            user.email,
+                            style: t.textTheme.bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
                         ],
+                        Gap.s,
+                        const Pill('Parent', icon: Icons.family_restroom_rounded),
                       ],
                     ),
                   ),
-                  const Pill('Parent', color: AppTheme.parent),
                 ],
               ),
             ),
-            Gap.xl,
+          ),
+          Gap.xxl,
 
-            // Stating this plainly is part of the product, not fine print. A
-            // parent who knows they will never be handed a mark stops asking
-            // their child for one.
-            const SectionHeader(
-              'What you see, and what you do not',
-              subtitle: 'The same for every parent on Mindrion.',
-            ),
-            Panel(
-              child: Column(
-                children: const [
-                  _Promise(
-                    icon: Icons.trending_up_rounded,
-                    color: AppTheme.good,
-                    text: 'You see growth: what is improving, and by how much.',
-                  ),
-                  _Promise(
-                    icon: Icons.favorite_rounded,
-                    color: AppTheme.good,
-                    text: 'You see wellbeing, and one concrete way to help.',
-                  ),
-                  _Promise(
-                    icon: Icons.block_rounded,
-                    color: AppTheme.inkFaint,
-                    text: 'You do not see marks, grades or percentages.',
-                  ),
-                  _Promise(
-                    icon: Icons.block_rounded,
-                    color: AppTheme.inkFaint,
-                    text: 'You do not see their individual quiz answers.',
-                  ),
-                  _Promise(
-                    icon: Icons.block_rounded,
-                    color: AppTheme.inkFaint,
-                    text: 'You never see them ranked against another child.',
+          // The contract, stated plainly rather than buried in fine print. A
+          // parent who knows they will never be handed a rank stops asking their
+          // child where they came in the class.
+          Reveal(
+            index: 1,
+            child: Panel(
+              filled: true,
+              padding: const EdgeInsets.all(22),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.shield_outlined, size: 20, color: scheme.primary),
+                  Gap.m,
+                  Expanded(
+                    child: Text(
+                      'Mindrion shows you growth and guidance — what your child is '
+                      'learning well, what they are finding hard, and one thing you '
+                      'can do to help. It will never show you a scoreboard, and it '
+                      'will never rank your child against another child.',
+                      style: t.textTheme.bodyMedium?.copyWith(height: 1.6),
+                    ),
                   ),
                 ],
               ),
             ),
-            Gap.xl,
-            SizedBox(
+          ),
+          Gap.xxl,
+
+          const SectionHeader(
+            'Appearance',
+            subtitle: 'Follow your phone, or pick one and stay there.',
+          ),
+          Reveal(
+            index: 2,
+            child: SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<ThemeMode>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: ThemeMode.light,
+                    icon: Icon(Icons.light_mode_rounded, size: 17),
+                    label: Text('Light'),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.system,
+                    icon: Icon(Icons.brightness_auto_rounded, size: 17),
+                    label: Text('System'),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.dark,
+                    icon: Icon(Icons.dark_mode_rounded, size: 17),
+                    label: Text('Dark'),
+                  ),
+                ],
+                selected: {mode},
+                onSelectionChanged: (selection) =>
+                    ref.read(themeModeProvider.notifier).set(selection.first),
+              ),
+            ),
+          ),
+          Gap.xxl,
+
+          Reveal(
+            index: 3,
+            child: SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: () => context.push('/parent/link'),
@@ -229,45 +199,18 @@ class _SettingsTab extends ConsumerWidget {
                 label: const Text('Link a child'),
               ),
             ),
-            Gap.m,
-            SizedBox(
+          ),
+          Gap.m,
+          Reveal(
+            index: 4,
+            child: SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: () => ref.read(authProvider.notifier).signOut(),
                 icon: const Icon(Icons.logout_rounded, size: 18),
                 label: const Text('Sign out'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppTheme.critical,
-                ),
+                style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _Promise extends StatelessWidget {
-  const _Promise({required this.icon, required this.color, required this.text});
-
-  final IconData icon;
-  final Color color;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 16, color: color),
-          Gap.m,
-          Expanded(
-            child: Text(
-              text,
-              style: Theme.of(context).textTheme.bodyMedium,
             ),
           ),
         ],

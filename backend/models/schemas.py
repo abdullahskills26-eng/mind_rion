@@ -1,31 +1,34 @@
-"""Request and response shapes. The wire contract the Flutter client codes against."""
+"""The wire contract the Flutter client codes against."""
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 Role = Literal["student", "teacher", "parent"]
+Period = Literal["week", "month", "term", "all"]
 
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Auth
-# ---------------------------------------------------------------------------
+# ===========================================================================
 
 
 class SignUpRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     password: str = Field(min_length=6, max_length=128)
+    # The role decides which of the three products this account gets.
     role: Role = "student"
-    grade_level: Optional[str] = None
-    school: Optional[str] = None
+    grade_level: Optional[str] = Field(default=None, max_length=60)
+    school: Optional[str] = Field(default=None, max_length=160)
 
     @field_validator("name")
     @classmethod
-    def _strip(cls, value: str) -> str:
-        cleaned = value.strip()
+    def _clean(cls, v: str) -> str:
+        cleaned = v.strip()
         if not cleaned:
             raise ValueError("Name cannot be blank")
         return cleaned
@@ -33,7 +36,7 @@ class SignUpRequest(BaseModel):
 
 class SignInRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=1)
 
 
 class UserOut(BaseModel):
@@ -44,7 +47,6 @@ class UserOut(BaseModel):
     avatar_url: Optional[str] = None
     grade_level: Optional[str] = None
     school: Optional[str] = None
-    onboarded: bool = False
     created_at: str = ""
 
 
@@ -55,426 +57,412 @@ class AuthResponse(BaseModel):
     user: UserOut
 
 
-# ---------------------------------------------------------------------------
-# Assessment
-# ---------------------------------------------------------------------------
-
-
-class QuestionOut(BaseModel):
-    id: Optional[str] = None
-    text: str
-    options: list[str]
-    subject: Optional[str] = None
-    topic: str = "General"
-    difficulty: str = "medium"
-
-
-class PaperOut(BaseModel):
-    id: Optional[str] = None
-    title: str
-    subject: str
-    paper_type: str
-    questions: list[QuestionOut]
-    time_limit_minutes: int
-    generated_by: str
-    badge: Literal["gemma", "engine"] = "engine"
-    rationale: str = ""
-
-
-class GeneratePaperRequest(BaseModel):
-    subject: str = "Mixed"
-    question_count: int = Field(default=8, ge=3, le=25)
-    paper_type: Literal["baseline", "dream_exam", "practice"] = "dream_exam"
-
-
-class SubmitAttemptRequest(BaseModel):
-    paper_id: Optional[str] = None
-    answers: list[int]
-    duration_seconds: int = 0
-
-    @field_validator("answers")
-    @classmethod
-    def _not_empty(cls, value: list[int]) -> list[int]:
-        if not value:
-            raise ValueError("No answers submitted")
-        return value
-
-
-class GradedQuestionOut(BaseModel):
-    index: int
-    topic: str
-    text: str
-    options: list[str]
-    correct_index: int
-    chosen_index: int
-    is_correct: bool
-    chosen_option: str = ""
-    correct_option: str = ""
-    diagnosis: str = ""
-    explanation: str = ""
-
-
-class AttemptResultOut(BaseModel):
-    attempt_id: Optional[str] = None
-    score: int
-    total: int
-    accuracy: float
-    per_question: list[GradedQuestionOut]
-    diagnosis: dict[str, Any]
-    concepts_updated: list[dict[str, Any]]
-    events: list[dict[str, Any]]
-    dna: dict[str, Any]
-
-
-# ---------------------------------------------------------------------------
-# The twin
-# ---------------------------------------------------------------------------
-
-
-class LearningDNAOut(BaseModel):
-    learning_speed: float = 0.5
-    confidence: float = 0.5
-    memory_retention: float = 0.5
-    attention_span: float = 0.5
-    revision_quality: float = 0.5
-    motivation: float = 0.5
-    critical_thinking: float = 0.5
-    consistency: float = 0.5
-    exam_readiness: float = 0.5
-    resilience: float = 0.5
-
-    learning_style: str = "unknown"
-    peak_hour: Optional[int] = None
-    data_points: int = 0
-    confidence_in_model: float = 0.0
-    narrative: Optional[str] = None
-    updated_at: Optional[str] = None
-
-
-class ForecastOut(BaseModel):
-    subject: str
-    concept: str
-    retention_now: float
-    days_until_forgotten: float
-    predicted_forget_at: str
-    urgency: str
-    alert: str
-
-
-class StudentDashboardOut(BaseModel):
-    user: UserOut
-    dna: LearningDNAOut
-    snapshot: dict[str, Any]
-    forecasts: list[ForecastOut]
-    misconceptions: list[dict[str, Any]]
-    wellbeing: dict[str, Any]
-    motivation: str = ""
-    active_paper_id: Optional[str] = None
-
-
-# ---------------------------------------------------------------------------
-# Coach
-# ---------------------------------------------------------------------------
-
-
-class PlanRequest(BaseModel):
-    available_minutes: int = Field(default=45, ge=5, le=480)
-
-
-class PlanBlockOut(BaseModel):
-    minutes: int
-    activity: str
-    concept: Optional[str] = None
-    subject: Optional[str] = None
-    kind: str = "practice"
-    why: str = ""
-
-
-class PlanOut(BaseModel):
-    id: Optional[str] = None
-    headline: str
-    skip: list[dict[str, str]] = []
-    blocks: list[PlanBlockOut]
-    total_minutes: int
-    generated_by: str
-    badge: Literal["gemma", "engine"] = "engine"
-
-
-class SessionLogRequest(BaseModel):
-    plan_id: Optional[str] = None
-    subject: Optional[str] = None
-    concept: Optional[str] = None
-    activity: str = "study"
-    planned_minutes: int = 0
-    actual_minutes: int = Field(ge=0, le=600)
-    completed: bool = True
-    self_rating: Optional[int] = Field(default=None, ge=1, le=5)
-
-
-class ExplainRequest(BaseModel):
-    concept: str = Field(min_length=1)
-    subject: str = ""
-
-
-class ClassroomRequest(BaseModel):
-    topic: str = Field(min_length=1)
-    minutes: int = Field(default=10, ge=3, le=45)
-
-
-class PredictionRequest(BaseModel):
-    days_until_exam: int = Field(default=30, ge=1, le=365)
-    daily_minutes: int = Field(default=30, ge=0, le=480)
-
-
 # ===========================================================================
-# Coach Module — new structured schemas
+# Classes
 # ===========================================================================
 
 
-class CoachMemoryPrediction(BaseModel):
-    current: float
-    after_session: float
-
-
-class CoachActionItem(BaseModel):
-    label: str
-    icon: str = ""
-    description: str = ""
-
-
-class CoachDashboardResponse(BaseModel):
-    """Complete structured response for the Coach dashboard."""
-    coach_message: str = ""
-    reasoning: str = ""
-    recommended_topic: str = ""
-    estimated_time: int = 0
-    difficulty: str = "Medium"
-    confidence_change: int = 0
-    memory_prediction: Optional[CoachMemoryPrediction] = None
-    actions: list[CoachActionItem] = []
-    digital_twin_updates: dict[str, Any] = {}
-    generated_by: str = "engine"
-    note: str = ""
-
-
-class CoachChatRequest(BaseModel):
-    message: str = Field(min_length=1)
-    concept: Optional[str] = None
-
-
-class CoachChatResponse(BaseModel):
-    coach_message: str
-    reasoning: str = ""
-    insight: str = ""
-    actions: list[CoachActionItem] = []
-    concept: Optional[str] = None
-    difficulty_adjustment: str = "same"
-    digital_twin_updates: dict[str, Any] = {}
-    generated_by: str = "engine"
-    note: str = ""
-
-
-class CoachStartLessonRequest(BaseModel):
-    topic: str = Field(min_length=1)
-    minutes: int = Field(default=15, ge=5, le=60)
-
-
-class CoachLessonTurn(BaseModel):
-    speaker: str  # "teacher" or "student"
-    text: str
-    visual: str = ""
-
-
-class CoachLessonQuestion(BaseModel):
-    text: str
-    options: list[str] = []
-    correct_index: int = 0
-    feedback: str = ""
-
-
-class CoachLessonResponse(BaseModel):
-    topic: str
-    introduction: str = ""
-    real_world_example: str = ""
-    visual_explanation: str = ""
-    turns: list[CoachLessonTurn] = []
-    questions: list[CoachLessonQuestion] = []
-    summary: str = ""
-    flashcards: list[dict[str, str]] = []
-    dream_exam_recommendation: str = ""
-    digital_twin_updates: dict[str, Any] = {}
-    generated_by: str = "engine"
-    note: str = ""
-
-
-class CoachPracticeRequest(BaseModel):
-    concept: str = Field(min_length=1)
-    difficulty: str = "auto"
-    count: int = Field(default=5, ge=1, le=15)
-
-
-class CoachPracticeResponse(BaseModel):
-    concept: str
-    questions: list[CoachLessonQuestion] = []
-    difficulty: str = "medium"
-    generated_by: str = "engine"
-    note: str = ""
-
-
-class CoachFlashcardRequest(BaseModel):
-    concept: str = Field(min_length=1)
-    count: int = Field(default=5, ge=3, le=20)
-
-
-class CoachFlashcardResponse(BaseModel):
-    concept: str
-    flashcards: list[dict[str, str]] = []
-    generated_by: str = "engine"
-    note: str = ""
-
-
-class CoachStudyPlanRequest(BaseModel):
-    days: int = Field(default=7, ge=1, le=30)
-    minutes_per_day: int = Field(default=30, ge=5, le=240)
-
-
-class CoachStudyPlanDay(BaseModel):
-    day: int
-    focus: str = ""
-    activities: list[str] = []
-    estimated_minutes: int = 30
-
-
-class CoachStudyPlanResponse(BaseModel):
-    headline: str = ""
-    days: list[CoachStudyPlanDay] = []
-    total_minutes: int = 0
-    generated_by: str = "engine"
-    note: str = ""
-
-
-class CoachHistoryRequest(BaseModel):
-    limit: int = Field(default=20, ge=1, le=100)
-
-
-class CoachHistoryEntry(BaseModel):
-    id: str = ""
-    session_type: str = ""  # chat | lesson | practice | flashcard | study_plan
-    concept: str = ""
-    timestamp: str = ""
-    summary: str = ""
-    generated_by: str = "engine"
-
-
-class CoachDreamExamRequest(BaseModel):
-    concepts: list[str] = Field(default_factory=list, min_length=1, max_length=10)
-    question_count: int = Field(default=10, ge=5, le=30)
-    minutes: int = Field(default=20, ge=10, le=60)
-
-
-class CoachWhiteboardRequest(BaseModel):
-    concept: str = Field(min_length=1)
-    steps: int = Field(default=5, ge=2, le=15)
-
-
-class CoachWhiteboardStep(BaseModel):
-    step: int
-    title: str = ""
-    content: str = ""
-    formula: str = ""
-    visual_hint: str = ""
-
-
-class CoachWhiteboardResponse(BaseModel):
-    concept: str
-    title: str = ""
-    steps: list[CoachWhiteboardStep] = []
-    summary: str = ""
-    generated_by: str = "engine"
-    note: str = ""
-
-
-# ---------------------------------------------------------------------------
-# Teacher
-# ---------------------------------------------------------------------------
-
-
-class CreateClassRequest(BaseModel):
+class ClassCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     subject: str = Field(min_length=1, max_length=80)
-    grade_level: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=500)
+    grade_level: Optional[str] = Field(default=None, max_length=60)
 
 
-class JoinClassRequest(BaseModel):
-    join_code: str = Field(min_length=3, max_length=20)
+class ClassUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    subject: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    description: Optional[str] = Field(default=None, max_length=500)
+    grade_level: Optional[str] = Field(default=None, max_length=60)
 
 
 class ClassOut(BaseModel):
     id: str
     name: str
     subject: str
+    description: Optional[str] = None
     grade_level: Optional[str] = None
+    # What a student types to enrol.
     join_code: str
     student_count: int = 0
-    average_mastery: float = 0.0
-    struggling_count: int = 0
-    active_misconceptions: int = 0
+    topic_count: int = 0
+    assignment_count: int = 0
+    submission_count: int = 0
+    graded_count: int = 0
+    created_at: str = ""
+
+
+class StudentClassOut(BaseModel):
+    id: str
+    name: str
+    subject: str
+    description: Optional[str] = None
+    teacher_name: str = ""
+    joined_at: str = ""
+
+
+class JoinClassRequest(BaseModel):
+    join_code: str = Field(min_length=3, max_length=20)
+
+    @field_validator("join_code")
+    @classmethod
+    def _upper(cls, v: str) -> str:
+        return v.strip().upper()
+
+
+# ===========================================================================
+# Topics
+# ===========================================================================
+
+
+class TopicCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(default="", max_length=20000)
+    resource_url: Optional[str] = Field(default=None, max_length=500)
+    position: int = 0
+
+
+class TopicUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    content: Optional[str] = Field(default=None, max_length=20000)
+    resource_url: Optional[str] = Field(default=None, max_length=500)
+    position: Optional[int] = None
+    published: Optional[bool] = None
+
+
+class TopicOut(BaseModel):
+    id: str
+    class_id: str
+    title: str
+    content: str = ""
+    resource_url: Optional[str] = None
+    position: int = 0
+    published: bool = True
+    created_at: str = ""
+
+
+# ===========================================================================
+# Assignments
+# ===========================================================================
+
+
+class AssignmentCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    instructions: str = Field(default="", max_length=10000)
+    topic_id: Optional[str] = None
+    due_at: Optional[datetime] = None
+    max_points: int = Field(default=100, ge=1, le=1000)
+
+
+class AssignmentUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    instructions: Optional[str] = Field(default=None, max_length=10000)
+    topic_id: Optional[str] = None
+    due_at: Optional[datetime] = None
+    max_points: Optional[int] = Field(default=None, ge=1, le=1000)
+    published: Optional[bool] = None
+
+
+class AssignmentOut(BaseModel):
+    id: str
+    class_id: str
+    class_name: str = ""
+    subject: str = ""
+    topic_id: Optional[str] = None
+    title: str
+    instructions: str = ""
+    due_at: Optional[str] = None
+    max_points: int = 100
+    published: bool = True
+    created_at: str = ""
+
+    # Student-facing: have they submitted, and what did Gemma say?
+    submission_id: Optional[str] = None
+    submission_status: Optional[str] = None
+    ai_score: Optional[float] = None
+
+    # Teacher-facing.
+    submission_count: int = 0
+
+
+# ===========================================================================
+# Submissions
+# ===========================================================================
+
+
+class SubmissionCreate(BaseModel):
+    # The typed answer. This is what Gemma actually reads and grades.
+    content: str = Field(min_length=1, max_length=20000)
+
+    @field_validator("content")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Write an answer before submitting")
+        return cleaned
+
+
+class WeakConcept(BaseModel):
+    concept: str
+    why: str = ""
+
+
+class Mistake(BaseModel):
+    what: str
+    why_wrong: str = ""
+    correction: str = ""
+
+
+class AIFeedback(BaseModel):
+    """Gemma's evaluation of one submission. Never written by a human."""
+
+    score: float = 0
+    verdict: str = ""
+    accuracy: str = ""
+    understanding: str = ""
+    strengths: list[str] = []
+    weak_concepts: list[WeakConcept] = []
+    mistakes: list[Mistake] = []
+    suggestions: list[str] = []
+    next_step: str = ""
+    generated_by: str = ""
+
+
+class SubmissionOut(BaseModel):
+    id: str
+    assignment_id: str
+    assignment_title: str = ""
+    student_id: str
+    student_name: str = ""
+    content: str
+    status: str = "submitted"
+    ai_score: Optional[float] = None
+    ai_feedback: Optional[AIFeedback] = None
+    submitted_at: str = ""
+    graded_at: Optional[str] = None
+
+
+# ===========================================================================
+# Teacher AI report
+# ===========================================================================
+
+
+class StudentInsight(BaseModel):
+    student_id: str = ""
+    student_name: str
+    weak_in: str
+    # Not "they are weak" — the wrong idea they are actually holding.
+    reason: str
+    recommendation: str
+
+
+class CommonMistake(BaseModel):
+    mistake: str
+    students_affected: int = 0
+    teaching_note: str = ""
+
+
+class ClassReportOut(BaseModel):
+    headline: str = ""
+    students: list[StudentInsight] = []
+    common_mistakes: list[CommonMistake] = []
+    class_recommendations: list[str] = []
+    doing_well: list[str] = []
+    generated_by: str = ""
+    created_at: str = ""
+
+
+# ===========================================================================
+# Assessment (adaptive)
+# ===========================================================================
+
+
+class AssessmentStart(BaseModel):
+    subject: str = Field(default="General", max_length=80)
+    question_count: int = Field(default=8, ge=3, le=20)
+
+
+class AssessmentQuestion(BaseModel):
+    assessment_id: str
+    item_id: str
+    position: int
+    total: int
+    question: str
+    options: list[str]
+    difficulty: str = "medium"
+    concept: str = ""
+    # correct_index is deliberately NOT sent before the student answers.
+
+
+class AssessmentAnswer(BaseModel):
+    item_id: str
+    answer_index: int = Field(ge=0, le=3)
+
+
+class AssessmentAnswerOut(BaseModel):
+    is_correct: bool
+    correct_index: int
+    explanation: str = ""
+    asked: int
+    correct: int
+    total: int
+    finished: bool = False
+    # Present only when finished.
+    next_question: Optional[AssessmentQuestion] = None
+
+
+class LearningProfile(BaseModel):
+    """Gemma's read of how this student learns. Every number from the model."""
+
+    learning_speed: float = 0
+    confidence: float = 0
+    critical_thinking: float = 0
+    problem_solving: float = 0
+    concept_understanding: float = 0
+    exam_readiness: float = 0
+    focus_level: float = 0
+    consistency: float = 0
+    strong_subjects: list[str] = []
+    weak_subjects: list[str] = []
+    recommendations: list[str] = []
+    summary: str = ""
+    accuracy: float = 0
+    questions_answered: int = 0
+    generated_by: str = ""
+
+
+class AssessmentResultOut(BaseModel):
+    id: str
+    subject: str
+    asked: int
+    correct: int
+    profile: LearningProfile
+    completed_at: str = ""
+    items: list[dict[str, Any]] = []
+
+
+class AssessmentSummary(BaseModel):
+    id: str
+    subject: str
+    asked: int
+    correct: int
+    status: str
+    profile: Optional[LearningProfile] = None
+    summary: str = ""
+    started_at: str = ""
+    completed_at: Optional[str] = None
+
+
+# ===========================================================================
+# Study planner
+# ===========================================================================
+
+
+class StudyPlanRequest(BaseModel):
+    subjects: list[str] = Field(min_length=1, max_length=15)
+    weak_subjects: list[str] = Field(default=[], max_length=15)
+    daily_hours: float = Field(default=2, gt=0, le=16)
+    exam_date: Optional[date] = None
+    goals: Optional[str] = Field(default=None, max_length=1000)
+
+    @field_validator("subjects", "weak_subjects")
+    @classmethod
+    def _clean(cls, v: list[str]) -> list[str]:
+        return [s.strip() for s in v if s.strip()]
+
+
+class PlanBlock(BaseModel):
+    time: str = ""
+    activity: str
+    subject: str = ""
+    type: str = "learn"  # learn | practice | revise | break
+
+
+class PlanDay(BaseModel):
+    day: str = ""
+    focus: str = ""
+    blocks: list[PlanBlock] = []
+
+
+class StudyPlanOut(BaseModel):
+    id: str = ""
+    overview: str = ""
+    priority_subjects: list[str] = []
+    daily_schedule: list[PlanDay] = []
+    revision_plan: list[str] = []
+    practice_sessions: list[str] = []
+    weekly_goals: list[str] = []
+    break_advice: str = ""
+    motivation: str = ""
+    days_until_exam: Optional[int] = None
+    exam_date: Optional[str] = None
+    daily_hours: float = 0
+    generated_by: str = ""
+    created_at: str = ""
+
+
+# ===========================================================================
+# AI tutor
+# ===========================================================================
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("message")
+    @classmethod
+    def _clean(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Say something")
+        return cleaned
+
+
+class ChatMessage(BaseModel):
+    id: str = ""
+    role: Literal["user", "assistant"]
+    content: str
+    created_at: str = ""
+
+
+class ChatResponse(BaseModel):
+    reply: ChatMessage
+    generated_by: str = ""
+
+
+# ===========================================================================
+# Dashboards
+# ===========================================================================
+
+
+class StudentDashboardOut(BaseModel):
+    user: UserOut
+    classes: list[StudentClassOut] = []
+    upcoming: list[AssignmentOut] = []
+    recent_submissions: list[SubmissionOut] = []
+    latest_profile: Optional[LearningProfile] = None
+    assignments_total: int = 0
+    submitted_count: int = 0
+    average_score: float = 0
+    has_active_assessment: bool = False
 
 
 class TeacherDashboardOut(BaseModel):
     user: UserOut
-    classes: list[ClassOut]
-    total_students: int
-    insights: dict[str, Any]
+    classes: list[ClassOut] = []
+    total_students: int = 0
+    ungraded_count: int = 0
 
 
-class ClassDetailOut(BaseModel):
-    class_info: ClassOut
-    heatmap: list[dict[str, Any]]
-    roster: list[dict[str, Any]]
-    insights: dict[str, Any]
-
-
-class LessonPlanRequest(BaseModel):
-    topic: str = Field(min_length=1)
-    class_id: Optional[str] = None
-    minutes: int = Field(default=40, ge=10, le=180)
-    class_level: str = "secondary"
-
-
-class AssignPaperRequest(BaseModel):
-    class_id: str
-    title: Optional[str] = None
-    subject: str = "Mixed"
-    question_count: int = Field(default=10, ge=3, le=40)
-    target_class_weaknesses: bool = True
-
-
-class TeacherQuestionOut(BaseModel):
-    text: str
-    options: list[str]
-    correct_index: int = Field(ge=0)
-    topic: str = "General"
-    difficulty: str = "medium"
-
-
-class UploadAssessmentRequest(BaseModel):
-    class_id: str
-    title: str = Field(min_length=1, max_length=200)
-    subject: str = "Mixed"
-    questions: list[TeacherQuestionOut] = Field(min_length=1, max_length=50)
-    time_limit_minutes: int = Field(default=30, ge=1, le=180)
-    rationale: Optional[str] = None
-
-
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Parent
-# ---------------------------------------------------------------------------
+# ===========================================================================
 
 
 class LinkChildRequest(BaseModel):
     student_email: EmailStr
-    relationship: str = "parent"
+    relationship: str = Field(default="parent", max_length=40)
 
 
 class ChildOut(BaseModel):
@@ -487,47 +475,43 @@ class ChildOut(BaseModel):
     relationship: str = "parent"
 
 
-class ParentDashboardOut(BaseModel):
-    user: UserOut
-    children: list[ChildOut]
+class ParentSummaryOut(BaseModel):
+    """Plain language, no marks presented as a verdict, never a ranking."""
 
-
-class ChildReportOut(BaseModel):
-    child: ChildOut
-    report: dict[str, Any]
-    growth: dict[str, float]
-    summary: dict[str, Any]
-    wellbeing: dict[str, Any]
-
-
-class ReportRequest(BaseModel):
-    period: Literal["week", "month", "term"] = "week"
-
-
-# ---------------------------------------------------------------------------
-# Notes
-# ---------------------------------------------------------------------------
-
-
-class NoteOut(BaseModel):
-    id: Optional[str] = None
-    filename: str
-    subject: str
-    status: str
-    transcription: str = ""
-    analysis: dict[str, Any] = {}
+    headline: str = ""
+    doing_well: list[str] = []
+    needs_work: list[str] = []
+    explanation: str = ""
+    how_you_can_help: str = ""
+    focus_areas: list[str] = []
+    summary: str = ""
+    period: str = "week"
     generated_by: str = ""
-    badge: Literal["gemma", "engine"] = "engine"
     created_at: str = ""
 
 
-# ---------------------------------------------------------------------------
+class ChildProgressOut(BaseModel):
+    child: ChildOut
+    classes: list[dict[str, Any]] = []
+    assignments_total: int = 0
+    submitted_count: int = 0
+    average_score: float = 0
+    recent_submissions: list[dict[str, Any]] = []
+    assessments: list[AssessmentSummary] = []
+    latest_profile: Optional[LearningProfile] = None
+
+
+class ReportRequest(BaseModel):
+    period: Period = "week"
+
+
+# ===========================================================================
 # System
-# ---------------------------------------------------------------------------
+# ===========================================================================
 
 
 class HealthOut(BaseModel):
     status: str
     version: str
     database: dict[str, Any]
-    model: dict[str, Any]
+    ai: dict[str, Any]

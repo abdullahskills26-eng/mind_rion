@@ -6,14 +6,13 @@ import '../../app/theme.dart';
 import '../../models/models.dart';
 import '../../providers/data_providers.dart';
 import '../../widgets/kit.dart';
-import 'widgets/teacher_kit.dart';
+import 'teacher_widgets.dart';
 
-/// One class, and the heatmap is the hero.
+/// One class, in three parts: what you taught (Topics), what you asked for
+/// (Assignments), and who is in the room (Students).
 ///
-/// The rows are sorted worst-first by the database, so the top of this screen is
-/// literally the news. Where a row is a class-wide gap AND the class shares one
-/// wrong rule, that rule is printed under the bar — because thirty students
-/// holding the same wrong rule is a fact about the teaching, not about them.
+/// The join code and the AI report sit above the tabs, because they are the two
+/// things a teacher comes back to this screen for.
 class ClassDetailScreen extends ConsumerWidget {
   const ClassDetailScreen({super.key, required this.classId});
 
@@ -21,1099 +20,773 @@ class ClassDetailScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final detail = ref.watch(classDetailProvider(classId));
-    final loaded = detail.valueOrNull;
+    final cls = ref.watch(teacherClassProvider(classId));
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(loaded?.schoolClass.name ?? 'Class'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => ref.invalidate(classDetailProvider(classId)),
-          ),
-          Gap.s,
-        ],
+    Future<void> refresh() async {
+      ref
+        ..invalidate(teacherClassProvider(classId))
+        ..invalidate(teacherTopicsProvider(classId))
+        ..invalidate(teacherAssignmentsProvider(classId))
+        ..invalidate(classStudentsProvider(classId));
+      await ref.read(teacherClassProvider(classId).future);
+    }
+
+    return cls.when(
+      loading: () => const Scaffold(
+        body: SafeArea(child: Loading(message: 'Opening the class…')),
       ),
-      body: detail.when(
-        loading: () => const Loading(message: 'Reading the class…'),
-        error: (error, _) => ErrorState(
-          error: error,
-          onRetry: () => ref.invalidate(classDetailProvider(classId)),
-        ),
-        data: (data) => _ClassBody(classId: classId, detail: data),
+      error: (error, _) => Scaffold(
+        appBar: AppBar(),
+        body: ErrorView(error: error, onRetry: refresh),
       ),
+      data: (data) => _ClassView(cls: data, onRefresh: refresh),
     );
   }
 }
 
-class _ClassBody extends StatelessWidget {
-  const _ClassBody({required this.classId, required this.detail});
+class _ClassView extends ConsumerWidget {
+  const _ClassView({required this.cls, required this.onRefresh});
 
-  final String classId;
-  final ClassDetail detail;
+  final SchoolClass cls;
+  final Future<void> Function() onRefresh;
+
+  Future<void> _edit(BuildContext context) async {
+    await showClassForm(context, existing: cls);
+  }
+
+  Future<void> _delete(BuildContext context, WidgetRef ref) async {
+    final ok = await confirm(
+      context,
+      title: 'Delete ${cls.name}?',
+      message: 'The topics, assignments and every submission in this class go '
+          'with it. This cannot be undone.',
+      confirmLabel: 'Delete class',
+      danger: true,
+    );
+    if (!ok || !context.mounted) return;
+
+    try {
+      await ref.read(teacherActionsProvider).deleteClass(cls.id);
+      if (!context.mounted) return;
+      context.go('/teacher');
+      showDone(context, 'Class deleted');
+    } catch (error) {
+      if (!context.mounted) return;
+      showError(context, error);
+    }
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final schoolClass = detail.schoolClass;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
 
-    // Weakest first. The strongest student is never the news.
-    final roster = [...detail.roster]
-      ..sort((a, b) => a.averageMastery.compareTo(b.averageMastery));
-
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
-      children: [
-        _ClassSummary(schoolClass: schoolClass),
-        Gap.xl,
-
-        if (detail.headline.isNotEmpty) ...[
-          Panel(
-            tinted: true,
-            accent: AppTheme.teacher,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(Icons.bolt_rounded, size: 18, color: AppTheme.teacher),
-                Gap.m,
-                Expanded(
-                  child: Text(
-                    detail.headline,
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleLarge
-                        ?.copyWith(height: 1.4),
+    return DefaultTabController(
+      length: 3,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(cls.name),
+          actions: [
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert_rounded),
+              onSelected: (value) {
+                if (value == 'edit') _edit(context);
+                if (value == 'delete') _delete(context, ref);
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'edit',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.edit_outlined),
+                    title: Text('Edit class'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.delete_outline_rounded,
+                        color: scheme.error),
+                    title: Text('Delete class',
+                        style: TextStyle(color: scheme.error)),
                   ),
                 ),
               ],
             ),
-          ),
-          Gap.xl,
-        ],
-
-        // ---------------------------------------------------------------- heatmap
-        const SectionHeader(
-          'Where the class is losing it',
-          subtitle: 'Worst concept first. Bar width and colour are the class average.',
+          ],
         ),
-        if (detail.heatmap.isEmpty)
-          _NoAssessments(classId: classId, schoolClass: schoolClass)
-        else
-          for (final row in detail.heatmap) ...[
-            HeatmapBar(row),
-            Gap.m,
+        body: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Reveal(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            cls.gradeLevel?.isNotEmpty == true
+                                ? '${cls.subject} • ${cls.gradeLevel}'
+                                : cls.subject,
+                            style: t.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        CountChip(
+                          icon: Icons.person_outline_rounded,
+                          label:
+                              '${cls.studentCount} student${cls.studentCount == 1 ? '' : 's'}',
+                        ),
+                      ],
+                    ),
+                  ),
+                  Gap.m,
+                  Reveal(index: 1, child: JoinCode(cls.joinCode)),
+                  Gap.m,
+                  Reveal(index: 2, child: _ReportCard(cls: cls)),
+                ],
+              ),
+            ),
+            TabBar(
+              tabs: [
+                Tab(text: 'Topics (${cls.topicCount})'),
+                Tab(text: 'Work (${cls.assignmentCount})'),
+                Tab(text: 'Students (${cls.studentCount})'),
+              ],
+            ),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  _TopicsTab(classId: cls.id),
+                  _AssignmentsTab(classId: cls.id),
+                  _StudentsTab(cls: cls),
+                ],
+              ),
+            ),
           ],
-
-        if (detail.heatmap.isNotEmpty) ...[
-          Gap.l,
-          _AssignPaperPanel(classId: classId, schoolClass: schoolClass),
-        ],
-
-        // ---------------------------------------------------------------- actions
-        if (detail.reteach.isNotEmpty) ...[
-          Gap.xxl,
-          const SectionHeader(
-            'Re-teach these',
-            subtitle: 'The rule to fix, not just the topic to repeat',
-          ),
-          for (final item in detail.reteach) ...[
-            ReteachCard(item),
-            Gap.m,
-          ],
-        ],
-
-        if (detail.groups.isNotEmpty) ...[
-          Gap.xl,
-          const SectionHeader(
-            'Intervention groups',
-            subtitle: 'Who to pull aside, and what to do with them',
-          ),
-          for (final group in detail.groups) ...[
-            InterventionGroupCard(group),
-            Gap.m,
-          ],
-        ],
-
-        // ---------------------------------------------------------------- roster
-        Gap.xxl,
-        SectionHeader(
-          'Roster',
-          subtitle: roster.isEmpty ? null : 'Weakest first — tap a student for their twin',
         ),
-        if (roster.isEmpty)
-          _NoStudents(schoolClass: schoolClass)
-        else
-          for (final entry in roster) ...[
-            _RosterTile(entry),
-            Gap.m,
-          ],
-      ],
-    );
-  }
-}
-
-class _ClassSummary extends StatelessWidget {
-  const _ClassSummary({required this.schoolClass});
-
-  final SchoolClass schoolClass;
-
-  @override
-  Widget build(BuildContext context) {
-    final grade = schoolClass.gradeLevel ?? '';
-    final subtitle =
-        [schoolClass.subject, grade].where((s) => s.isNotEmpty).join(' · ');
-    final assessed = schoolClass.averageMastery > 0;
-
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (subtitle.isNotEmpty)
-            Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
-          Gap.m,
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              Pill(
-                '${schoolClass.studentCount} student'
-                '${schoolClass.studentCount == 1 ? '' : 's'}',
-                icon: Icons.person_rounded,
-                color: AppTheme.inkSoft,
-              ),
-              if (assessed)
-                Pill(
-                  '${percentOf(schoolClass.averageMastery)} average mastery',
-                  icon: Icons.speed_rounded,
-                  color: AppTheme.scale(schoolClass.averageMastery),
-                ),
-              if (schoolClass.strugglingCount > 0)
-                Pill(
-                  '${schoolClass.strugglingCount} struggling',
-                  icon: Icons.trending_down_rounded,
-                  color: AppTheme.critical,
-                ),
-            ],
-          ),
-          Gap.l,
-          JoinCode(schoolClass.joinCode),
-        ],
       ),
     );
   }
 }
 
-/// A class with no assessments is the normal state on day one. Say what will
-/// appear, and give them the one button that makes it appear.
-class _NoAssessments extends StatelessWidget {
-  const _NoAssessments({required this.classId, required this.schoolClass});
+// ---------------------------------------------------------------------------
+// The AI report entry point — the reason a teacher opens this app on a Sunday
+// ---------------------------------------------------------------------------
 
-  final String classId;
-  final SchoolClass schoolClass;
+class _ReportCard extends StatelessWidget {
+  const _ReportCard({required this.cls});
 
-  @override
-  Widget build(BuildContext context) {
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: AppTheme.teacher.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(Icons.grid_view_rounded,
-                    size: 19, color: AppTheme.teacher),
-              ),
-              Gap.m,
-              Expanded(
-                child: Text(
-                  'No concepts measured yet',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-            ],
-          ),
-          Gap.l,
-          Text(
-            schoolClass.studentCount == 0
-                ? 'Nobody has joined this class yet. Share the join code above — then '
-                    'assign a paper, and every concept the class touches appears here as '
-                    'a bar, worst first, with the wrong rule they share underneath it.'
-                : 'Your students have not been assessed yet. Assign a paper — as soon as '
-                    'they submit, every concept they touched appears here as a bar, worst '
-                    'first, with the wrong rule they share underneath it.',
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-          Gap.l,
-          _AssignPaperButton(classId: classId, schoolClass: schoolClass),
-          Gap.m,
-          _UploadAssessmentButton(classId: classId, schoolClass: schoolClass),
-        ],
-      ),
-    );
-  }
-}
-
-class _NoStudents extends StatelessWidget {
-  const _NoStudents({required this.schoolClass});
-
-  final SchoolClass schoolClass;
+  final SchoolClass cls;
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+    final ready = cls.hasSubmissions;
+
     return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Nobody has joined yet',
-              style: Theme.of(context).textTheme.titleMedium),
-          Gap.s,
-          Text(
-            'Read out the join code below. A student enters it in their Mindrion app '
-            'and appears here — with their mastery, their misconceptions and their '
-            'wellbeing — from their first submitted paper.',
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-          Gap.l,
-          JoinCode(schoolClass.joinCode),
-        ],
-      ),
-    );
-  }
-}
-
-class _RosterTile extends StatelessWidget {
-  const _RosterTile(this.entry);
-
-  final RosterEntry entry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Panel(
+      filled: ready,
+      onTap: ready ? () => context.push('/teacher/classes/${cls.id}/report') : null,
       padding: const EdgeInsets.all(16),
-      onTap: () => context.push('/teacher/students/${entry.id}'),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Avatar(entry.name),
-          Gap.m,
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: ready
+                  ? scheme.primary.withValues(alpha: 0.16)
+                  : scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(
+              Icons.auto_awesome_rounded,
+              size: 21,
+              color: ready ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
+          Gap.l,
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Row(
                   children: [
-                    Expanded(
+                    Flexible(
                       child: Text(
-                        entry.name,
-                        style: Theme.of(context).textTheme.titleMedium,
-                        maxLines: 1,
+                        'AI class report',
+                        style: t.textTheme.titleMedium,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    if (entry.isAtRisk) ...[
-                      const SizedBox(width: 8),
-                      const Pill(
-                        'At risk',
-                        color: AppTheme.critical,
-                        icon: Icons.favorite_rounded,
-                        filled: true,
-                      ),
-                    ],
+                    const SizedBox(width: 8),
+                    const AIBadge(compact: true),
                   ],
                 ),
-                const SizedBox(height: 9),
-                if (entry.attempts == 0)
-                  Text(
-                    'No attempts yet',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  )
-                else
-                  Meter(label: 'Average mastery', value: entry.averageMastery),
-                if (entry.activeMisconceptions > 0) ...[
-                  const SizedBox(height: 9),
-                  Pill(
-                    '${entry.activeMisconceptions} misconception'
-                    '${entry.activeMisconceptions == 1 ? '' : 's'}',
-                    icon: Icons.psychology_alt_rounded,
-                    color: AppTheme.warning,
+                const SizedBox(height: 3),
+                Text(
+                  ready
+                      ? 'Gemma reads all ${cls.submissionCount} submission${cls.submissionCount == 1 ? '' : 's'} and tells you who is weak, in what, and why.'
+                      : 'Locked until students submit work — Gemma has nothing to read yet.',
+                  style: t.textTheme.bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+          if (ready) ...[
+            Gap.s,
+            Icon(Icons.chevron_right_rounded, color: scheme.primary),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Topics
+// ---------------------------------------------------------------------------
+
+class _TopicsTab extends ConsumerWidget {
+  const _TopicsTab({required this.classId});
+
+  final String classId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final topics = ref.watch(teacherTopicsProvider(classId));
+    final t = Theme.of(context);
+
+    Future<void> refresh() async {
+      ref.invalidate(teacherTopicsProvider(classId));
+      await ref.read(teacherTopicsProvider(classId).future);
+    }
+
+    void newTopic() => context.push('/teacher/classes/$classId/topics/new');
+
+    return topics.when(
+      loading: () => const Loading(),
+      error: (error, _) => ErrorView(error: error, onRetry: refresh),
+      data: (list) => RefreshIndicator(
+        onRefresh: refresh,
+        child: list.isEmpty
+            ? ListView(
+                children: [
+                  EmptyState(
+                    icon: Icons.menu_book_rounded,
+                    title: 'No topics yet',
+                    message:
+                        'A topic is the material itself — your lecture notes, the '
+                        'explanation, the worked examples. Students read it, and '
+                        'you can point an assignment at it.',
+                    action: FilledButton.icon(
+                      onPressed: newTopic,
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('Add a topic'),
+                    ),
                   ),
                 ],
-              ],
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.only(left: 4, top: 8),
-            child: Icon(Icons.chevron_right_rounded, color: AppTheme.inkFaint),
-          ),
-        ],
+              )
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: newTopic,
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('New topic'),
+                    ),
+                  ),
+                  Gap.l,
+                  for (final (i, topic) in list.indexed) ...[
+                    Reveal(
+                      index: i,
+                      child: Panel(
+                        onTap: () => context
+                            .push('/teacher/classes/$classId/topics/${topic.id}'),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(topic.title,
+                                      style: t.textTheme.titleMedium),
+                                ),
+                                Icon(Icons.edit_outlined,
+                                    size: 17,
+                                    color: t.colorScheme.onSurfaceVariant),
+                              ],
+                            ),
+                            if (topic.content.trim().isNotEmpty) ...[
+                              Gap.s,
+                              Text(
+                                topic.content.trim(),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.textTheme.bodySmall?.copyWith(
+                                    color: t.colorScheme.onSurfaceVariant),
+                              ),
+                            ] else ...[
+                              Gap.s,
+                              Text(
+                                'No material written yet — students see an empty topic.',
+                                style: t.textTheme.bodySmall
+                                    ?.copyWith(color: t.colorScheme.warning),
+                              ),
+                            ],
+                            if (topic.resourceUrl?.isNotEmpty == true) ...[
+                              Gap.s,
+                              Row(
+                                children: [
+                                  Icon(Icons.link_rounded,
+                                      size: 14,
+                                      color: t.colorScheme.onSurfaceVariant),
+                                  const SizedBox(width: 5),
+                                  Expanded(
+                                    child: Text(
+                                      topic.resourceUrl!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t.textTheme.bodySmall?.copyWith(
+                                          color: t.colorScheme.primary),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    Gap.m,
+                  ],
+                ],
+              ),
       ),
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// Generate a class paper — aimed at the class's MEASURED weak concepts.
+// Assignments
 // ---------------------------------------------------------------------------
 
-class _AssignPaperPanel extends StatelessWidget {
-  const _AssignPaperPanel({required this.classId, required this.schoolClass});
+class _AssignmentsTab extends ConsumerWidget {
+  const _AssignmentsTab({required this.classId});
 
   final String classId;
-  final SchoolClass schoolClass;
 
   @override
-  Widget build(BuildContext context) {
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Act on this', style: Theme.of(context).textTheme.titleLarge),
-          Gap.s,
-          Text(
-            'A class paper is built from the red concepts above — the ones this class '
-            'has actually failed — not from the next page of the syllabus. Every '
-            'submission sharpens the heatmap.',
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-          Gap.l,
-          _AssignPaperButton(classId: classId, schoolClass: schoolClass),
-        ],
-      ),
-    );
-  }
-}
+  Widget build(BuildContext context, WidgetRef ref) {
+    final assignments = ref.watch(teacherAssignmentsProvider(classId));
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
 
-class _AssignPaperButton extends ConsumerStatefulWidget {
-  const _AssignPaperButton({required this.classId, required this.schoolClass});
+    Future<void> refresh() async {
+      ref.invalidate(teacherAssignmentsProvider(classId));
+      await ref.read(teacherAssignmentsProvider(classId).future);
+    }
 
-  final String classId;
-  final SchoolClass schoolClass;
+    void newAssignment() =>
+        context.push('/teacher/classes/$classId/assignments/new');
 
-  @override
-  ConsumerState<_AssignPaperButton> createState() => _AssignPaperButtonState();
-}
-
-class _AssignPaperButtonState extends ConsumerState<_AssignPaperButton> {
-  bool _busy = false;
-
-  Future<void> _run() async {
-    final options = await showDialog<_PaperOptions>(
-      context: context,
-      builder: (_) => _AssignPaperDialog(
-        subject: widget.schoolClass.subject.isEmpty
-            ? 'Mixed'
-            : widget.schoolClass.subject,
-      ),
-    );
-    if (options == null || !mounted) return;
-
-    setState(() => _busy = true);
-
-    try {
-      final result = await ref.read(teacherActionsProvider).assignPaper(
-            classId: widget.classId,
-            subject: options.subject,
-            questionCount: options.questionCount,
-          );
-      if (!mounted) return;
-      setState(() => _busy = false);
-      await showDialog<void>(
-        context: context,
-        builder: (_) => _PaperResultDialog(result),
+    Future<void> remove(Assignment a) async {
+      final ok = await confirm(
+        context,
+        title: 'Delete "${a.title}"?',
+        message: 'Every submission and every piece of feedback on it is deleted '
+            'too. This cannot be undone.',
+        confirmLabel: 'Delete',
+        danger: true,
       );
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('$error')));
+      if (!ok || !context.mounted) return;
+      try {
+        await ref
+            .read(teacherActionsProvider)
+            .deleteAssignment(a.id, classId);
+        if (!context.mounted) return;
+        showDone(context, 'Assignment deleted');
+      } catch (error) {
+        if (!context.mounted) return;
+        showError(context, error);
+      }
     }
-  }
 
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton.icon(
-        onPressed: _busy ? null : _run,
-        icon: _busy
-            ? const SizedBox(
-                width: 17,
-                height: 17,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.2,
-                  color: Colors.white,
-                ),
-              )
-            : const Icon(Icons.description_outlined, size: 18),
-        label: Text(_busy ? 'Building the paper…' : 'Generate a class paper'),
-      ),
-    );
-  }
-}
-
-class _PaperOptions {
-  const _PaperOptions(this.subject, this.questionCount);
-
-  final String subject;
-  final int questionCount;
-}
-
-class _AssignPaperDialog extends StatefulWidget {
-  const _AssignPaperDialog({required this.subject});
-
-  final String subject;
-
-  @override
-  State<_AssignPaperDialog> createState() => _AssignPaperDialogState();
-}
-
-class _AssignPaperDialogState extends State<_AssignPaperDialog> {
-  late final TextEditingController _subject =
-      TextEditingController(text: widget.subject);
-  int _count = 10;
-
-  @override
-  void dispose() {
-    _subject.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: AppTheme.card,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: const Text('Generate a class paper'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'The questions target this class\'s measured weak concepts — the ones '
-              'sitting red in the heatmap.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            Gap.l,
-            TextField(
-              controller: _subject,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Subject'),
-            ),
-            Gap.l,
-            Text('Questions', style: Theme.of(context).textTheme.labelLarge),
-            Gap.s,
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final count in [5, 10, 15, 20])
-                  ChoiceChip(
-                    label: Text('$count'),
-                    selected: _count == count,
-                    onSelected: (_) => setState(() => _count = count),
+    return assignments.when(
+      loading: () => const Loading(),
+      error: (error, _) => ErrorView(error: error, onRetry: refresh),
+      data: (list) => RefreshIndicator(
+        onRefresh: refresh,
+        child: list.isEmpty
+            ? ListView(
+                children: [
+                  EmptyState(
+                    icon: Icons.assignment_rounded,
+                    title: 'No assignments yet',
+                    message:
+                        'Set work, and Gemma grades every answer the moment it '
+                        'arrives — a score, the misconception behind each '
+                        'mistake, and what the student should do next.',
+                    action: FilledButton.icon(
+                      onPressed: newAssignment,
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('Create an assignment'),
+                    ),
                   ),
-              ],
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          onPressed: () {
-            final subject =
-                _subject.text.trim().isEmpty ? 'Mixed' : _subject.text.trim();
-            Navigator.of(context).pop(_PaperOptions(subject, _count));
-          },
-          child: const Text('Generate'),
-        ),
-      ],
-    );
-  }
-}
-
-/// The rationale is the point: the teacher can audit WHY these questions.
-// ---------------------------------------------------------------------------
-// Upload a teacher-authored assessment
-// ---------------------------------------------------------------------------
-
-class _UploadAssessmentButton extends ConsumerStatefulWidget {
-  const _UploadAssessmentButton({required this.classId, required this.schoolClass});
-
-  final String classId;
-  final SchoolClass schoolClass;
-
-  @override
-  ConsumerState<_UploadAssessmentButton> createState() => _UploadAssessmentButtonState();
-}
-
-class _UploadAssessmentButtonState extends ConsumerState<_UploadAssessmentButton> {
-  bool _busy = false;
-
-  Future<void> _run() async {
-    final options = await showDialog<_UploadOptions>(
-      context: context,
-      builder: (_) => const _UploadAssessmentDialog(),
-    );
-    if (options == null || !mounted) return;
-
-    setState(() => _busy = true);
-
-    try {
-      final result = await ref.read(teacherActionsProvider).uploadAssessment(
-            classId: widget.classId,
-            title: options.title,
-            subject: options.subject,
-            questions: options.questions,
-            timeLimitMinutes: options.timeLimitMinutes,
-            rationale: options.rationale,
-          );
-      if (!mounted) return;
-      setState(() => _busy = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(
-          content: Text('"${options.title}" assigned to the class.'),
-        ));
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('$error')));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        onPressed: _busy ? null : _run,
-        icon: _busy
-            ? const SizedBox(
-                width: 17,
-                height: 17,
-                child: CircularProgressIndicator(strokeWidth: 2.2),
+                ],
               )
-            : const Icon(Icons.upload_file_rounded, size: 18),
-        label: Text(_busy ? 'Uploading…' : 'Upload your own assessment'),
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: newAssignment,
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('New assignment'),
+                    ),
+                  ),
+                  Gap.l,
+                  for (final (i, a) in list.indexed) ...[
+                    Reveal(
+                      index: i,
+                      child: Panel(
+                        onTap: () => context
+                            .push('/teacher/assignments/${a.id}/submissions'),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Text(a.title,
+                                      style: t.textTheme.titleMedium),
+                                ),
+                                IconButton(
+                                  onPressed: () => remove(a),
+                                  icon: const Icon(Icons.delete_outline_rounded),
+                                  iconSize: 18,
+                                  visualDensity: VisualDensity.compact,
+                                  color: scheme.onSurfaceVariant,
+                                  tooltip: 'Delete assignment',
+                                ),
+                              ],
+                            ),
+                            if (a.instructions.trim().isNotEmpty) ...[
+                              Text(
+                                a.instructions.trim(),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.textTheme.bodySmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                              Gap.m,
+                            ],
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                Pill(
+                                  dueLabel(a.dueAt),
+                                  icon: Icons.event_rounded,
+                                  color: isOverdue(a.dueAt)
+                                      ? scheme.onSurfaceVariant
+                                      : scheme.primary,
+                                ),
+                                Pill(
+                                  a.submissionCount == 0
+                                      ? 'No submissions'
+                                      : '${a.submissionCount} submission${a.submissionCount == 1 ? '' : 's'}',
+                                  icon: Icons.inbox_rounded,
+                                  color: a.submissionCount == 0
+                                      ? scheme.onSurfaceVariant
+                                      : scheme.success,
+                                ),
+                                Pill('${a.maxPoints} pts'),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Gap.m,
+                  ],
+                ],
+              ),
       ),
     );
   }
 }
 
-class _UploadOptions {
-  const _UploadOptions({
-    required this.title,
-    required this.subject,
-    required this.questions,
-    this.timeLimitMinutes = 30,
-    this.rationale,
-  });
+// ---------------------------------------------------------------------------
+// Students
+// ---------------------------------------------------------------------------
 
-  final String title;
-  final String subject;
-  final List<Map<String, dynamic>> questions;
-  final int timeLimitMinutes;
-  final String? rationale;
-}
+class _StudentsTab extends ConsumerWidget {
+  const _StudentsTab({required this.cls});
 
-class _UploadAssessmentDialog extends StatefulWidget {
-  const _UploadAssessmentDialog();
+  final SchoolClass cls;
 
   @override
-  State<_UploadAssessmentDialog> createState() => _UploadAssessmentDialogState();
-}
+  Widget build(BuildContext context, WidgetRef ref) {
+    final students = ref.watch(classStudentsProvider(cls.id));
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
 
-class _UploadAssessmentDialogState extends State<_UploadAssessmentDialog> {
-  final _titleCtrl = TextEditingController(text: 'Pop Quiz');
-  final _subjectCtrl = TextEditingController(text: 'Mixed');
-  final _rationaleCtrl = TextEditingController();
-  int _timeLimit = 30;
-
-  // Questions with dynamic form fields
-  final _questions = <_QuestionForm>[
-    _QuestionForm(),
-    _QuestionForm(),
-  ];
-
-  @override
-  void dispose() {
-    _titleCtrl.dispose();
-    _subjectCtrl.dispose();
-    _rationaleCtrl.dispose();
-    for (final q in _questions) q.dispose();
-    super.dispose();
-  }
-
-  void _addQuestion() {
-    setState(() {
-      _questions.add(_QuestionForm());
-    });
-  }
-
-  void _removeQuestion(int index) {
-    if (_questions.length <= 1) return;
-    setState(() {
-      _questions[index].dispose();
-      _questions.removeAt(index);
-    });
-  }
-
-  Map<String, dynamic>? _validate() {
-    final title = _titleCtrl.text.trim();
-    final subject = _subjectCtrl.text.trim();
-
-    if (title.isEmpty) return {'error': 'Enter a title for the assessment.'};
-    if (subject.isEmpty) return {'error': 'Enter a subject.'};
-
-    final questionsOut = <Map<String, dynamic>>[];
-    for (var i = 0; i < _questions.length; i++) {
-      final q = _questions[i];
-      final text = q.textCtrl.text.trim();
-      if (text.isEmpty) {
-        return {'error': 'Question ${i + 1} has no text.'};
-      }
-
-      final options = [
-        q.optionCtrl1.text.trim(),
-        q.optionCtrl2.text.trim(),
-        q.optionCtrl3.text.trim(),
-        q.optionCtrl4.text.trim(),
-      ];
-      if (options.any((o) => o.isEmpty)) {
-        return {'error': 'Question ${i + 1} has an empty option.'};
-      }
-
-      final correctKey = q.selectedCorrect;
-      if (correctKey < 0 || correctKey >= 4) {
-        return {'error': 'Question ${i + 1} needs a correct answer selected.'};
-      }
-
-      questionsOut.add({
-        'text': text,
-        'options': options,
-        'correct_index': correctKey,
-        'topic': q.topicCtrl.text.trim().isEmpty ? 'General' : q.topicCtrl.text.trim(),
-        'difficulty': q.difficulty,
-      });
+    Future<void> refresh() async {
+      ref.invalidate(classStudentsProvider(cls.id));
+      await ref.read(classStudentsProvider(cls.id).future);
     }
 
-    return {
-      'title': title,
-      'subject': subject.isEmpty ? 'Mixed' : subject,
-      'questions': questionsOut,
-      'time_limit_minutes': _timeLimit,
-      'rationale': _rationaleCtrl.text.trim().isEmpty
-          ? null
-          : _rationaleCtrl.text.trim(),
-    };
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: AppTheme.card,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: const Text('Upload your assessment'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Write your own questions. They appear on every student\'s exam tab.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            Gap.l,
-            TextField(
-              controller: _titleCtrl,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(labelText: 'Assessment title'),
-            ),
-            Gap.m,
-            TextField(
-              controller: _subjectCtrl,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Subject'),
-            ),
-            Gap.m,
-            Text('Time limit (minutes)', style: Theme.of(context).textTheme.labelLarge),
-            Gap.s,
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final t in [10, 15, 20, 30, 45, 60])
-                  ChoiceChip(
-                    label: Text('$t'),
-                    selected: _timeLimit == t,
-                    onSelected: (_) => setState(() => _timeLimit = t),
+    return students.when(
+      loading: () => const Loading(),
+      error: (error, _) => ErrorView(error: error, onRetry: refresh),
+      data: (list) => RefreshIndicator(
+        onRefresh: refresh,
+        child: list.isEmpty
+            ? ListView(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                children: [
+                  EmptyState(
+                    icon: Icons.person_add_alt_1_rounded,
+                    title: 'Nobody has joined yet',
+                    message:
+                        'Students enrol themselves. Give them the code below — '
+                        'they enter it once in Mindrion and they appear here.',
+                    action: JoinCode(cls.joinCode),
                   ),
-              ],
-            ),
-            Gap.l,
-            TextField(
-              controller: _rationaleCtrl,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Rationale / note (optional)',
-                hintText: 'Why this assessment matters',
+                ],
+              )
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
+                children: [
+                  for (final (i, s) in list.indexed) ...[
+                    Reveal(
+                      index: i,
+                      child: Panel(
+                        onTap: () => _showStudent(context, s),
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          children: [
+                            InitialsAvatar(s.initials),
+                            Gap.l,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(s.name, style: t.textTheme.titleMedium),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    s.submissionCount == 0
+                                        ? 'No submissions yet'
+                                        : '${s.submissionCount} submission${s.submissionCount == 1 ? '' : 's'}',
+                                    style: t.textTheme.bodySmall
+                                        ?.copyWith(color: scheme.onSurfaceVariant),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (s.averageScore != null)
+                              ScoreBadge(s.averageScore!, size: 46, label: 'AVG')
+                            else
+                              Pill('—', color: scheme.onSurfaceVariant),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Gap.m,
+                  ],
+                ],
               ),
-            ),
-            Gap.l,
-            const Divider(color: AppTheme.hairline),
-            Gap.m,
-            // Question list
-            for (var i = 0; i < _questions.length; i++) ...[
-              _QuestionCard(
-                index: i,
-                form: _questions[i],
-                canRemove: _questions.length > 1,
-                onRemove: () => _removeQuestion(i),
-              ),
-              Gap.l,
-            ],
-            Center(
-              child: TextButton.icon(
-                onPressed: _addQuestion,
-                icon: const Icon(Icons.add_rounded, size: 17),
-                label: const Text('Add another question'),
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          onPressed: () {
-            final title = _titleCtrl.text.trim();
-            final subject = _subjectCtrl.text.trim();
-            if (title.isEmpty) {
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(const SnackBar(content: Text('Enter a title for the assessment.')));
-              return;
-            }
-            if (subject.isEmpty) {
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(const SnackBar(content: Text('Enter a subject.')));
-              return;
-            }
-
-            final questionsOut = <Map<String, dynamic>>[];
-            for (var i = 0; i < _questions.length; i++) {
-              final q = _questions[i];
-              final text = q.textCtrl.text.trim();
-              if (text.isEmpty) {
-                ScaffoldMessenger.of(context)
-                  ..hideCurrentSnackBar()
-                  ..showSnackBar(SnackBar(content: Text('Question ${i + 1} has no text.')));
-                return;
-              }
-
-              final options = [
-                q.optionCtrl1.text.trim(),
-                q.optionCtrl2.text.trim(),
-                q.optionCtrl3.text.trim(),
-                q.optionCtrl4.text.trim(),
-              ];
-              if (options.any((o) => o.isEmpty)) {
-                ScaffoldMessenger.of(context)
-                  ..hideCurrentSnackBar()
-                  ..showSnackBar(SnackBar(content: Text('Question ${i + 1} has an empty option.')));
-                return;
-              }
-
-              if (q.selectedCorrect < 0 || q.selectedCorrect >= 4) {
-                ScaffoldMessenger.of(context)
-                  ..hideCurrentSnackBar()
-                  ..showSnackBar(SnackBar(content: Text('Question ${i + 1} needs a correct answer selected.')));
-                return;
-              }
-
-              questionsOut.add({
-                'text': text,
-                'options': options,
-                'correct_index': q.selectedCorrect,
-                'topic': q.topicCtrl.text.trim().isEmpty ? 'General' : q.topicCtrl.text.trim(),
-                'difficulty': q.difficulty,
-              });
-            }
-
-            Navigator.of(context).pop(_UploadOptions(
-              title: title,
-              subject: subject.isEmpty ? 'Mixed' : subject,
-              questions: questionsOut,
-              timeLimitMinutes: _timeLimit,
-              rationale: _rationaleCtrl.text.trim().isEmpty ? null : _rationaleCtrl.text.trim(),
-            ));
-          },
-          child: const Text('Upload'),
-        ),
-      ],
-    );
-  }
-}
-
-class _QuestionForm {
-  _QuestionForm() {
-    optionCtrl1.text = '';
-    optionCtrl2.text = '';
-    optionCtrl3.text = '';
-    optionCtrl4.text = '';
-  }
-
-  final textCtrl = TextEditingController();
-  final topicCtrl = TextEditingController();
-  final optionCtrl1 = TextEditingController();
-  final optionCtrl2 = TextEditingController();
-  final optionCtrl3 = TextEditingController();
-  final optionCtrl4 = TextEditingController();
-  int selectedCorrect = -1;
-  String difficulty = 'medium';
-
-  void dispose() {
-    textCtrl.dispose();
-    topicCtrl.dispose();
-    optionCtrl1.dispose();
-    optionCtrl2.dispose();
-    optionCtrl3.dispose();
-    optionCtrl4.dispose();
-  }
-}
-
-class _QuestionCard extends StatelessWidget {
-  const _QuestionCard({
-    required this.index,
-    required this.form,
-    required this.canRemove,
-    required this.onRemove,
-  });
-
-  final int index;
-  final _QuestionForm form;
-  final bool canRemove;
-  final VoidCallback onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppTheme.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppTheme.hairline),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text('Question ${index + 1}', style: text.titleSmall),
-              const Spacer(),
-              Text(form.difficulty.toUpperCase(),
-                  style: text.labelSmall?.copyWith(color: AppTheme.inkFaint)),
-              if (canRemove) ...[
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: onRemove,
-                  child: const Icon(Icons.close_rounded, size: 18, color: AppTheme.critical),
-                ),
-              ],
-            ],
-          ),
-          Gap.m,
-          TextField(
-            controller: form.textCtrl,
-            maxLines: 2,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(
-              labelText: 'Question text',
-              hintText: 'What is the capital of France?',
-            ),
-          ),
-          Gap.m,
-          TextField(
-            controller: form.topicCtrl,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(
-              labelText: 'Topic (optional)',
-              hintText: 'Geography',
-            ),
-          ),
-          Gap.m,
-          Text('Options', style: text.labelLarge),
-          Gap.s,
-          for (var i = 0; i < 4; i++) ...[
-            if (i > 0) Gap.s,
-            _OptionField(
-              letter: String.fromCharCode(65 + i),
-              controller: [form.optionCtrl1, form.optionCtrl2, form.optionCtrl3, form.optionCtrl4][i],
-              isCorrect: form.selectedCorrect == i,
-              onSelectCorrect: () => form.selectedCorrect = i,
-            ),
-          ],
-          Gap.m,
-          Text('Difficulty', style: text.labelLarge),
-          Gap.s,
-          Wrap(
-            spacing: 6,
-            children: ['easy', 'medium', 'hard'].map((d) {
-              return ChoiceChip(
-                label: Text(d[0].toUpperCase() + d.substring(1)),
-                selected: form.difficulty == d,
-                onSelected: (_) => form.difficulty = d,
-              );
-            }).toList(),
-          ),
-        ],
       ),
     );
   }
 }
 
-class _OptionField extends StatelessWidget {
-  const _OptionField({
-    required this.letter,
-    required this.controller,
-    required this.isCorrect,
-    required this.onSelectCorrect,
-  });
+/// A student, as their teacher sees them. Pulled live from the server — nothing
+/// here is cached or guessed.
+void _showStudent(BuildContext context, ClassMember member) {
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.6,
+      maxChildSize: 0.92,
+      builder: (context, controller) =>
+          _StudentSheet(member: member, controller: controller),
+    ),
+  );
+}
 
-  final String letter;
-  final TextEditingController controller;
-  final bool isCorrect;
-  final VoidCallback onSelectCorrect;
+class _StudentSheet extends ConsumerWidget {
+  const _StudentSheet({required this.member, required this.controller});
+
+  final ClassMember member;
+  final ScrollController controller;
 
   @override
-  Widget build(BuildContext context) {
-    return Row(
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+    final detail = ref.watch(teacherStudentProvider(member.id));
+
+    return ListView(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
       children: [
-        GestureDetector(
-          onTap: onSelectCorrect,
-          child: Container(
-            width: 28,
-            height: 28,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: isCorrect ? AppTheme.good : AppTheme.surface,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: isCorrect ? AppTheme.good : AppTheme.hairline,
-                width: isCorrect ? 1.6 : 1,
+        Row(
+          children: [
+            InitialsAvatar(member.initials, size: 52),
+            Gap.l,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(member.name, style: t.textTheme.titleLarge),
+                  if (member.email.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      member.email,
+                      style: t.textTheme.bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ],
               ),
             ),
-            child: Icon(
-              isCorrect ? Icons.check_rounded : null,
-              size: 16,
-              color: Colors.white,
-            ),
-          ),
+          ],
         ),
-        const SizedBox(width: 8),
-        Text('$letter.', style: Theme.of(context).textTheme.bodySmall),
-        const SizedBox(width: 6),
-        Expanded(
-          child: TextField(
-            controller: controller,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: InputDecoration(
-              hintText: 'Option $letter',
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-            ),
+        Gap.xl,
+        detail.when(
+          loading: () => const Padding(
+            padding: EdgeInsets.symmetric(vertical: 32),
+            child: Loading(),
           ),
+          error: (error, _) => ErrorView(
+            error: error,
+            onRetry: () => ref.invalidate(teacherStudentProvider(member.id)),
+          ),
+          data: (json) => _StudentBody(json: json),
         ),
       ],
     );
   }
 }
 
-class _PaperResultDialog extends StatelessWidget {
-  const _PaperResultDialog(this.result);
+class _StudentBody extends StatelessWidget {
+  const _StudentBody({required this.json});
 
-  final Map<String, dynamic> result;
+  final Map<String, dynamic> json;
 
   @override
   Widget build(BuildContext context) {
-    final title = asText(result['title']);
-    final rationale = asText(result['rationale']);
-    final generatedBy = asText(result['generated_by']);
-    final questions = asCount(result['question_count']) ?? 0;
-    final assignedTo = asCount(result['assigned_to']) ?? 0;
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
 
-    return AlertDialog(
-      backgroundColor: AppTheme.card,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: const Text('Paper assigned'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+    final total = (json['assignments_total'] as num?)?.toInt() ?? 0;
+    final submitted = (json['submitted_count'] as num?)?.toInt() ?? 0;
+    final average = (json['average_score'] as num?)?.toDouble() ?? 0;
+
+    final recent = (json['recent_submissions'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Submission.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+
+    if (submitted == 0) {
+      return EmptyState(
+        icon: Icons.inbox_rounded,
+        title: 'Nothing handed in yet',
+        message:
+            'Once they submit, Gemma grades it and everything it learns about '
+            'this student shows up here and in the class report.',
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            if (title.isNotEmpty) ...[
-              Text(title, style: Theme.of(context).textTheme.titleMedium),
-              Gap.m,
-            ],
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                if (questions > 0)
-                  Pill('$questions questions',
-                      icon: Icons.help_outline_rounded, color: AppTheme.inkSoft),
-                if (assignedTo > 0)
-                  Pill('$assignedTo student${assignedTo == 1 ? '' : 's'}',
-                      icon: Icons.people_alt_outlined, color: AppTheme.teacher),
-                if (generatedBy.isNotEmpty) SourceBadge(generatedBy),
-              ],
+            Expanded(
+              child: StatTile(
+                value: '$submitted/$total',
+                label: 'Submitted',
+                icon: Icons.task_alt_rounded,
+              ),
             ),
-            if (rationale.isNotEmpty) ...[
-              Gap.l,
-              Text('WHY THESE QUESTIONS',
-                  style: Theme.of(context).textTheme.labelSmall),
-              const SizedBox(height: 6),
-              Text(rationale, style: Theme.of(context).textTheme.bodyMedium),
-            ],
-            Gap.l,
-            Text(
-              'It is now waiting in each student\'s app. Their answers feed straight '
-              'back into the heatmap.',
-              style: Theme.of(context).textTheme.bodySmall,
+            Gap.m,
+            Expanded(
+              child: StatTile(
+                value: average.round().toString(),
+                label: 'Average score',
+                icon: Icons.insights_rounded,
+                color: scheme.forScore(average),
+              ),
             ),
           ],
         ),
-      ),
-      actions: [
-        ElevatedButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Done'),
-        ),
+        if (recent.isNotEmpty) ...[
+          Gap.xl,
+          const SectionHeader('Recent work'),
+          for (final s in recent)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Panel(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            s.assignmentTitle.isEmpty
+                                ? 'Submission'
+                                : s.assignmentTitle,
+                            style: t.textTheme.titleMedium,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (s.submittedAt != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              dateFull(s.submittedAt!),
+                              style: t.textTheme.bodySmall
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    Gap.m,
+                    if (s.aiScore != null)
+                      ScoreBadge(s.aiScore!, size: 42)
+                    else
+                      Pill(
+                        s.failed ? 'Grading failed' : 'Pending',
+                        color: s.failed ? scheme.danger : scheme.warning,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
       ],
     );
   }

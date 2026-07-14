@@ -16,10 +16,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from core.config import settings
 from core.deps import get_current_user
 from core.security import VALID_ROLES, AuthUser, invalidate_token
-from db.repositories.learning_repo import dna_repo
 from db.repositories.user_repo import user_repo
 from models.schemas import AuthResponse, SignInRequest, SignUpRequest, UserOut
-from services import dna_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -89,10 +87,9 @@ async def signup(req: SignUpRequest) -> AuthResponse:
         school=req.school,
     )
 
-    # A new student starts with a blank, honest twin: neutral everywhere, and
-    # explicit that it has no evidence yet.
-    if req.role == "student":
-        await dna_repo.upsert(user_id, dna_service.default_profile())
+    # No profile is seeded. A student's learning profile is written by Gemma from
+    # a real assessment — inventing a neutral one up front would be a fake
+    # measurement, and the UI would have no way to tell it apart from a real one.
 
     if not token:
         # Email confirmation is on: there is no session to hand back yet.
@@ -181,7 +178,6 @@ def _fields(profile: dict) -> dict:
         "avatar_url": profile.get("avatar_url"),
         "grade_level": profile.get("grade_level"),
         "school": profile.get("school"),
-        "onboarded": bool(profile.get("onboarded")),
         "created_at": str(profile.get("created_at") or ""),
     }
 
@@ -196,7 +192,6 @@ def _user_out(profile, user_id: str, req: SignUpRequest) -> UserOut:
         role=req.role,
         grade_level=req.grade_level,
         school=req.school,
-        onboarded=False,
         created_at="",
     )
 

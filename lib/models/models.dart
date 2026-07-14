@@ -1,25 +1,31 @@
 /// The wire contract, mirrored from backend/models/schemas.py.
 ///
-/// Every model parses defensively: a field the backend has not populated yet
-/// (a brand-new student has no mastery, no forecasts, no misconceptions) must
-/// render as an honest empty state, never as a crash.
+/// Every model parses defensively. A brand-new account has no classes, no
+/// submissions and no profile — that must render as an honest empty state, never
+/// as a crash and never as an invented zero.
 library;
 
-double _d(dynamic v, [double fallback = 0]) =>
-    v is num ? v.toDouble() : double.tryParse('$v') ?? fallback;
+double _d(dynamic v, [double f = 0]) =>
+    v is num ? v.toDouble() : double.tryParse('$v') ?? f;
+int _i(dynamic v, [int f = 0]) => v is num ? v.toInt() : int.tryParse('$v') ?? f;
+String _s(dynamic v, [String f = '']) => v == null ? f : '$v';
+bool _b(dynamic v, [bool f = false]) => v is bool ? v : f;
 
-int _i(dynamic v, [int fallback = 0]) =>
-    v is num ? v.toInt() : int.tryParse('$v') ?? fallback;
-
-String _s(dynamic v, [String fallback = '']) => v?.toString() ?? fallback;
+List<String> _strings(dynamic v) =>
+    v is List ? v.map((e) => '$e').where((e) => e.isNotEmpty).toList() : const [];
 
 List<Map<String, dynamic>> _maps(dynamic v) => v is List
     ? v.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
     : const [];
 
-// ---------------------------------------------------------------------------
+DateTime? _date(dynamic v) {
+  if (v == null || '$v'.isEmpty) return null;
+  return DateTime.tryParse('$v')?.toLocal();
+}
+
+// ===========================================================================
 // Identity
-// ---------------------------------------------------------------------------
+// ===========================================================================
 
 enum Role {
   student,
@@ -41,11 +47,7 @@ enum Role {
       };
 
   /// Where this role lands after signing in. The router enforces it.
-  String get home => switch (this) {
-        Role.student => '/student',
-        Role.teacher => '/teacher',
-        Role.parent => '/parent',
-      };
+  String get home => '/$name';
 }
 
 class UserProfile {
@@ -57,7 +59,6 @@ class UserProfile {
     this.avatarUrl,
     this.gradeLevel,
     this.school,
-    this.onboarded = false,
   });
 
   final String id;
@@ -67,459 +68,31 @@ class UserProfile {
   final String? avatarUrl;
   final String? gradeLevel;
   final String? school;
-  final bool onboarded;
 
-  String get firstName => name.trim().split(' ').first;
+  String get firstName => name.trim().split(RegExp(r'\s+')).first;
 
   String get initials {
-    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty);
+    final parts =
+        name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
     if (parts.isEmpty) return '?';
     if (parts.length == 1) return parts.first[0].toUpperCase();
     return (parts.first[0] + parts.last[0]).toUpperCase();
   }
 
-  factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
-        id: _s(json['id']),
-        name: _s(json['name']),
-        email: _s(json['email']),
-        role: Role.parse(json['role'] as String?),
-        avatarUrl: json['avatar_url'] as String?,
-        gradeLevel: json['grade_level'] as String?,
-        school: json['school'] as String?,
-        onboarded: json['onboarded'] == true,
+  factory UserProfile.fromJson(Map<String, dynamic> j) => UserProfile(
+        id: _s(j['id']),
+        name: _s(j['name']),
+        email: _s(j['email']),
+        role: Role.parse(j['role'] as String?),
+        avatarUrl: j['avatar_url'] as String?,
+        gradeLevel: j['grade_level'] as String?,
+        school: j['school'] as String?,
       );
 }
 
-// ---------------------------------------------------------------------------
-// The twin
-// ---------------------------------------------------------------------------
-
-class LearningDNA {
-  const LearningDNA({
-    this.learningSpeed = 0.5,
-    this.confidence = 0.5,
-    this.memoryRetention = 0.5,
-    this.attentionSpan = 0.5,
-    this.revisionQuality = 0.5,
-    this.motivation = 0.5,
-    this.criticalThinking = 0.5,
-    this.consistency = 0.5,
-    this.examReadiness = 0.5,
-    this.resilience = 0.5,
-    this.learningStyle = 'unknown',
-    this.peakHour,
-    this.dataPoints = 0,
-    this.modelConfidence = 0,
-  });
-
-  final double learningSpeed;
-  final double confidence;
-  final double memoryRetention;
-  final double attentionSpan;
-  final double revisionQuality;
-  final double motivation;
-  final double criticalThinking;
-  final double consistency;
-  final double examReadiness;
-  final double resilience;
-
-  final String learningStyle;
-  final int? peakHour;
-
-  /// How much evidence sits behind the ten numbers above. Surfaced in the UI so
-  /// a twin built on one quiz is never mistaken for a measured one.
-  final int dataPoints;
-  final double modelConfidence;
-
-  bool get isMeasured => modelConfidence > 0.25;
-
-  /// Ordered for the radar chart — adjacent axes are conceptually related, so
-  /// the shape means something rather than being an arbitrary polygon.
-  List<(String, double)> get axes => [
-        ('Learning\nSpeed', learningSpeed),
-        ('Critical\nThinking', criticalThinking),
-        ('Memory', memoryRetention),
-        ('Revision', revisionQuality),
-        ('Focus', attentionSpan),
-        ('Consistency', consistency),
-        ('Motivation', motivation),
-        ('Confidence', confidence),
-        ('Resilience', resilience),
-        ('Exam\nReadiness', examReadiness),
-      ];
-
-  factory LearningDNA.fromJson(Map<String, dynamic> json) => LearningDNA(
-        learningSpeed: _d(json['learning_speed'], 0.5),
-        confidence: _d(json['confidence'], 0.5),
-        memoryRetention: _d(json['memory_retention'], 0.5),
-        attentionSpan: _d(json['attention_span'], 0.5),
-        revisionQuality: _d(json['revision_quality'], 0.5),
-        motivation: _d(json['motivation'], 0.5),
-        criticalThinking: _d(json['critical_thinking'], 0.5),
-        consistency: _d(json['consistency'], 0.5),
-        examReadiness: _d(json['exam_readiness'], 0.5),
-        resilience: _d(json['resilience'], 0.5),
-        learningStyle: _s(json['learning_style'], 'unknown'),
-        peakHour: json['peak_hour'] == null ? null : _i(json['peak_hour']),
-        dataPoints: _i(json['data_points']),
-        modelConfidence: _d(json['confidence_in_model']),
-      );
-}
-
-/// When a concept will be forgotten. Computed from the Ebbinghaus curve over the
-/// student's own recall history — not a guess.
-class Forecast {
-  const Forecast({
-    required this.concept,
-    required this.subject,
-    required this.retention,
-    required this.daysUntilForgotten,
-    required this.urgency,
-    required this.alert,
-  });
-
-  final String concept;
-  final String subject;
-  final double retention;
-  final double daysUntilForgotten;
-  final String urgency; // critical | soon | stable
-  final String alert;
-
-  bool get isCritical => urgency == 'critical';
-  bool get needsAttention => urgency != 'stable';
-
-  factory Forecast.fromJson(Map<String, dynamic> json) => Forecast(
-        concept: _s(json['concept']),
-        subject: _s(json['subject']),
-        retention: _d(json['retention_now']),
-        daysUntilForgotten: _d(json['days_until_forgotten']),
-        urgency: _s(json['urgency'], 'stable'),
-        alert: _s(json['alert']),
-      );
-}
-
-/// Not a wrong answer — a wrong RULE the student keeps applying.
-class Misconception {
-  const Misconception({
-    required this.id,
-    required this.concept,
-    required this.wrongRule,
-    required this.correction,
-    required this.severity,
-    this.evidence = '',
-    this.subject = '',
-  });
-
-  final String id;
-  final String concept;
-  final String wrongRule;
-  final String correction;
-  final String severity; // low | medium | high
-  final String evidence;
-  final String subject;
-
-  bool get isHigh => severity == 'high';
-
-  factory Misconception.fromJson(Map<String, dynamic> json) => Misconception(
-        id: _s(json['id']),
-        concept: _s(json['concept']),
-        wrongRule: _s(json['wrong_rule']),
-        correction: _s(json['correction']),
-        severity: _s(json['severity'], 'medium'),
-        evidence: _s(json['evidence']),
-        subject: _s(json['subject']),
-      );
-}
-
-class Wellbeing {
-  const Wellbeing({
-    this.status = 'healthy',
-    this.signals = const [],
-    this.message = '',
-    this.action = '',
-    this.metrics = const {},
-  });
-
-  final String status; // healthy | watch | at_risk
-  final List<String> signals;
-  final String message;
-  final String action;
-  final Map<String, dynamic> metrics;
-
-  bool get isHealthy => status == 'healthy';
-  bool get isAtRisk => status == 'at_risk';
-
-  factory Wellbeing.fromJson(Map<String, dynamic> json) => Wellbeing(
-        status: _s(json['status'], 'healthy'),
-        signals: (json['signals'] as List?)?.map((e) => '$e').toList() ?? const [],
-        message: _s(json['message']),
-        action: _s(json['recommended_action']),
-        metrics: Map<String, dynamic>.from(json['metrics'] as Map? ?? {}),
-      );
-}
-
-// ---------------------------------------------------------------------------
-// Assessment
-// ---------------------------------------------------------------------------
-
-class Question {
-  const Question({
-    required this.text,
-    required this.options,
-    this.id,
-    this.topic = 'General',
-    this.difficulty = 'medium',
-    this.subject,
-  });
-
-  final String? id;
-  final String text;
-  final List<String> options;
-  final String topic;
-  final String difficulty;
-  final String? subject;
-
-  factory Question.fromJson(Map<String, dynamic> json) => Question(
-        id: json['id'] as String?,
-        text: _s(json['text']),
-        options:
-            (json['options'] as List?)?.map((e) => '$e').toList() ?? const [],
-        topic: _s(json['topic'], 'General'),
-        difficulty: _s(json['difficulty'], 'medium'),
-        subject: json['subject'] as String?,
-      );
-}
-
-class Paper {
-  const Paper({
-    required this.id,
-    required this.title,
-    required this.subject,
-    required this.questions,
-    required this.timeLimitMinutes,
-    required this.generatedBy,
-    this.badge = 'engine',
-    this.paperType = 'practice',
-    this.rationale = '',
-  });
-
-  final String id;
-  final String title;
-  final String subject;
-  final String paperType;
-  final List<Question> questions;
-  final int timeLimitMinutes;
-
-  /// 'engine' or e.g. 'ollama:gemma4:12b'. Shown in the UI — the student should
-  /// always be able to see what produced their paper.
-  final String generatedBy;
-  final String badge;
-
-  /// Why THESE questions. Personalisation the student can audit.
-  final String rationale;
-
-  bool get byGemma => badge == 'gemma';
-
-  factory Paper.fromJson(Map<String, dynamic> json) => Paper(
-        id: _s(json['id']),
-        title: _s(json['title']),
-        subject: _s(json['subject'], 'Mixed'),
-        paperType: _s(json['paper_type'], 'practice'),
-        questions: (json['questions'] as List? ?? [])
-            .whereType<Map>()
-            .map((q) => Question.fromJson(Map<String, dynamic>.from(q)))
-            .toList(),
-        timeLimitMinutes: _i(json['time_limit_minutes'], 10),
-        generatedBy: _s(json['generated_by'], 'engine'),
-        badge: _s(json['badge'], _s(json['generated_by'], 'engine') == 'engine' ? 'engine' : 'gemma'),
-        rationale: _s(json['rationale']),
-      );
-}
-
-/// A marked question — including what the chosen wrong option reveals.
-class GradedQuestion {
-  const GradedQuestion({
-    required this.text,
-    required this.options,
-    required this.correctIndex,
-    required this.chosenIndex,
-    required this.isCorrect,
-    required this.topic,
-    this.diagnosis = '',
-    this.explanation = '',
-    this.chosenOption = '',
-    this.correctOption = '',
-  });
-
-  final String text;
-  final List<String> options;
-  final int correctIndex;
-  final int chosenIndex;
-  final bool isCorrect;
-  final String topic;
-
-  /// The whole point: not "you were wrong" but "picking that means you think X".
-  final String diagnosis;
-  final String explanation;
-  final String chosenOption;
-  final String correctOption;
-
-  factory GradedQuestion.fromJson(Map<String, dynamic> json) => GradedQuestion(
-        text: _s(json['text']),
-        options:
-            (json['options'] as List?)?.map((e) => '$e').toList() ?? const [],
-        correctIndex: _i(json['correct_index'], -1),
-        chosenIndex: _i(json['chosen_index'], -1),
-        isCorrect: json['is_correct'] == true,
-        topic: _s(json['topic'], 'General'),
-        diagnosis: _s(json['diagnosis']),
-        explanation: _s(json['explanation']),
-        chosenOption: _s(json['chosen_option']),
-        correctOption: _s(json['correct_option']),
-      );
-}
-
-class AttemptResult {
-  const AttemptResult({
-    required this.score,
-    required this.total,
-    required this.accuracy,
-    required this.graded,
-    required this.summary,
-    this.newMisconceptions = const [],
-    this.events = const [],
-    this.dna,
-  });
-
-  final int score;
-  final int total;
-  final double accuracy;
-  final List<GradedQuestion> graded;
-  final String summary;
-  final List<Misconception> newMisconceptions;
-
-  /// 'mastered', 'forgot', 'revised' — the moments worth telling them about.
-  final List<Map<String, dynamic>> events;
-  final LearningDNA? dna;
-
-  factory AttemptResult.fromJson(Map<String, dynamic> json) {
-    final diagnosis = Map<String, dynamic>.from(json['diagnosis'] as Map? ?? {});
-    return AttemptResult(
-      score: _i(json['score']),
-      total: _i(json['total']),
-      accuracy: _d(json['accuracy']),
-      graded: (json['per_question'] as List? ?? [])
-          .whereType<Map>()
-          .map((q) => GradedQuestion.fromJson(Map<String, dynamic>.from(q)))
-          .toList(),
-      summary: _s(diagnosis['summary']),
-      newMisconceptions: _maps(diagnosis['misconceptions'])
-          .map(Misconception.fromJson)
-          .toList(),
-      events: _maps(json['events']),
-      dna: json['dna'] is Map
-          ? LearningDNA.fromJson(Map<String, dynamic>.from(json['dna'] as Map))
-          : null,
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Coach
-// ---------------------------------------------------------------------------
-
-class PlanBlock {
-  const PlanBlock({
-    required this.minutes,
-    required this.activity,
-    required this.kind,
-    this.concept,
-    this.why = '',
-  });
-
-  final int minutes;
-  final String activity;
-  final String kind; // practice | review | learn | break
-  final String? concept;
-  final String why;
-
-  bool get isBreak => kind == 'break';
-
-  factory PlanBlock.fromJson(Map<String, dynamic> json) => PlanBlock(
-        minutes: _i(json['minutes']),
-        activity: _s(json['activity']),
-        kind: _s(json['kind'], 'practice'),
-        concept: json['concept'] as String?,
-        why: _s(json['why']),
-      );
-}
-
-class StudyPlan {
-  const StudyPlan({
-    required this.headline,
-    required this.blocks,
-    required this.totalMinutes,
-    required this.generatedBy,
-    this.badge = 'engine',
-    this.skip = const [],
-    this.id,
-  });
-
-  final String? id;
-  final String headline;
-  final List<PlanBlock> blocks;
-
-  /// What NOT to revise, and why. The most valuable list in the product — and
-  /// the one no other study planner shows you.
-  final List<Map<String, dynamic>> skip;
-  final int totalMinutes;
-  final String generatedBy;
-  final String badge;
-
-  factory StudyPlan.fromJson(Map<String, dynamic> json) => StudyPlan(
-        id: json['id'] as String?,
-        headline: _s(json['headline']),
-        blocks: (json['blocks'] as List? ?? [])
-            .whereType<Map>()
-            .map((b) => PlanBlock.fromJson(Map<String, dynamic>.from(b)))
-            .toList(),
-        skip: _maps(json['skip']),
-        totalMinutes: _i(json['total_minutes']),
-        generatedBy: _s(json['generated_by'], 'engine'),
-        badge: _s(json['badge'], _s(json['generated_by'], 'engine') == 'engine' ? 'engine' : 'gemma'),
-      );
-}
-
-class GradePrediction {
-  const GradePrediction({
-    required this.grade,
-    required this.score,
-    required this.confidence,
-    required this.reasoning,
-    required this.biggestLever,
-    this.scenarios = const [],
-  });
-
-  final String grade;
-  final double score;
-  final double confidence;
-  final String reasoning;
-  final String biggestLever;
-  final List<Map<String, dynamic>> scenarios;
-
-  factory GradePrediction.fromJson(Map<String, dynamic> json) => GradePrediction(
-        grade: _s(json['predicted_grade'], '—'),
-        score: _d(json['predicted_score']),
-        confidence: _d(json['confidence']),
-        reasoning: _s(json['reasoning']),
-        biggestLever: _s(json['biggest_lever']),
-        scenarios: _maps(json['scenarios']),
-      );
-}
-
-// ---------------------------------------------------------------------------
-// Teacher
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// Classes
+// ===========================================================================
 
 class SchoolClass {
   const SchoolClass({
@@ -527,111 +100,737 @@ class SchoolClass {
     required this.name,
     required this.subject,
     required this.joinCode,
+    this.description,
     this.gradeLevel,
     this.studentCount = 0,
-    this.averageMastery = 0,
-    this.strugglingCount = 0,
-    this.activeMisconceptions = 0,
+    this.topicCount = 0,
+    this.assignmentCount = 0,
+    this.submissionCount = 0,
+    this.gradedCount = 0,
   });
 
   final String id;
   final String name;
   final String subject;
-  final String joinCode;
+  final String? description;
   final String? gradeLevel;
+
+  /// What a student types to enrol.
+  final String joinCode;
+
   final int studentCount;
-  final double averageMastery;
-  final int strugglingCount;
-  final int activeMisconceptions;
+  final int topicCount;
+  final int assignmentCount;
+  final int submissionCount;
+  final int gradedCount;
 
-  factory SchoolClass.fromJson(Map<String, dynamic> json) => SchoolClass(
-        id: _s(json['id']),
-        name: _s(json['name']),
-        subject: _s(json['subject']),
-        joinCode: _s(json['join_code']),
-        gradeLevel: json['grade_level'] as String?,
-        studentCount: _i(json['student_count']),
-        averageMastery: _d(json['average_mastery']),
-        strugglingCount: _i(json['struggling_count']),
-        activeMisconceptions: _i(json['active_misconceptions']),
+  bool get hasStudents => studentCount > 0;
+  bool get hasSubmissions => submissionCount > 0;
+
+  factory SchoolClass.fromJson(Map<String, dynamic> j) => SchoolClass(
+        id: _s(j['id']),
+        name: _s(j['name']),
+        subject: _s(j['subject']),
+        description: j['description'] as String?,
+        gradeLevel: j['grade_level'] as String?,
+        joinCode: _s(j['join_code']),
+        studentCount: _i(j['student_count']),
+        topicCount: _i(j['topic_count']),
+        assignmentCount: _i(j['assignment_count']),
+        submissionCount: _i(j['submission_count']),
+        gradedCount: _i(j['graded_count']),
       );
 }
 
-/// One row of the class heatmap: how the whole class is doing on one concept.
-class HeatmapRow {
-  const HeatmapRow({
-    required this.concept,
-    required this.classMastery,
-    required this.studentsAssessed,
-    required this.studentsStruggling,
-    this.subject = '',
-    this.studentsMastered = 0,
-    this.sharedMisconception,
-  });
-
-  final String concept;
-  final String subject;
-  final double classMastery;
-  final int studentsAssessed;
-  final int studentsStruggling;
-  final int studentsMastered;
-
-  /// When many students share ONE wrong rule, that is a teaching gap — not a
-  /// class of weak students. This field is what makes the heatmap actionable.
-  final String? sharedMisconception;
-
-  bool get isClassWideGap => classMastery < 0.55;
-
-  factory HeatmapRow.fromJson(Map<String, dynamic> json) => HeatmapRow(
-        concept: _s(json['concept']),
-        subject: _s(json['subject']),
-        classMastery: _d(json['class_mastery']),
-        studentsAssessed: _i(json['students_assessed']),
-        studentsStruggling: _i(json['students_struggling']),
-        studentsMastered: _i(json['students_mastered']),
-        sharedMisconception: json['shared_misconception'] as String?,
-      );
-}
-
-class RosterEntry {
-  const RosterEntry({
+class StudentClass {
+  const StudentClass({
     required this.id,
     required this.name,
-    required this.averageMastery,
-    this.email = '',
-    this.activeMisconceptions = 0,
-    this.attempts = 0,
-    this.examReadiness = 0.5,
-    this.wellbeing = 'healthy',
+    required this.subject,
+    this.description,
+    this.teacherName = '',
+  });
+
+  final String id;
+  final String name;
+  final String subject;
+  final String? description;
+  final String teacherName;
+
+  factory StudentClass.fromJson(Map<String, dynamic> j) => StudentClass(
+        id: _s(j['id']),
+        name: _s(j['name']),
+        subject: _s(j['subject']),
+        description: j['description'] as String?,
+        teacherName: _s(j['teacher_name']),
+      );
+}
+
+class ClassMember {
+  const ClassMember({
+    required this.id,
+    required this.name,
+    required this.email,
+    this.submissionCount = 0,
+    this.averageScore,
   });
 
   final String id;
   final String name;
   final String email;
-  final double averageMastery;
-  final int activeMisconceptions;
-  final int attempts;
-  final double examReadiness;
-  final String wellbeing;
+  final int submissionCount;
+  final double? averageScore;
 
-  bool get isStruggling => averageMastery < 0.5;
-  bool get isAtRisk => wellbeing == 'at_risk';
+  String get initials {
+    final parts =
+        name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) return parts.first[0].toUpperCase();
+    return (parts.first[0] + parts.last[0]).toUpperCase();
+  }
 
-  factory RosterEntry.fromJson(Map<String, dynamic> json) => RosterEntry(
-        id: _s(json['id']),
-        name: _s(json['name']),
-        email: _s(json['email']),
-        averageMastery: _d(json['average_mastery']),
-        activeMisconceptions: _i(json['active_misconceptions']),
-        attempts: _i(json['attempts']),
-        examReadiness: _d(json['exam_readiness'], 0.5),
-        wellbeing: _s(json['wellbeing'], 'healthy'),
+  factory ClassMember.fromJson(Map<String, dynamic> j) => ClassMember(
+        id: _s(j['id']),
+        name: _s(j['name']),
+        email: _s(j['email']),
+        submissionCount: _i(j['submission_count']),
+        averageScore:
+            j['average_score'] == null ? null : _d(j['average_score']),
       );
 }
 
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// Topics
+// ===========================================================================
+
+class Topic {
+  const Topic({
+    required this.id,
+    required this.classId,
+    required this.title,
+    this.content = '',
+    this.resourceUrl,
+    this.position = 0,
+  });
+
+  final String id;
+  final String classId;
+  final String title;
+  final String content;
+  final String? resourceUrl;
+  final int position;
+
+  factory Topic.fromJson(Map<String, dynamic> j) => Topic(
+        id: _s(j['id']),
+        classId: _s(j['class_id']),
+        title: _s(j['title']),
+        content: _s(j['content']),
+        resourceUrl: j['resource_url'] as String?,
+        position: _i(j['position']),
+      );
+}
+
+// ===========================================================================
+// Assignments
+// ===========================================================================
+
+class Assignment {
+  const Assignment({
+    required this.id,
+    required this.classId,
+    required this.title,
+    this.className = '',
+    this.subject = '',
+    this.instructions = '',
+    this.topicId,
+    this.dueAt,
+    this.maxPoints = 100,
+    this.submissionId,
+    this.submissionStatus,
+    this.aiScore,
+    this.submissionCount = 0,
+  });
+
+  final String id;
+  final String classId;
+  final String className;
+  final String subject;
+  final String? topicId;
+  final String title;
+  final String instructions;
+  final DateTime? dueAt;
+  final int maxPoints;
+
+  /// Student-facing: have I handed this in, and what did Gemma say?
+  final String? submissionId;
+  final String? submissionStatus;
+  final double? aiScore;
+
+  /// Teacher-facing.
+  final int submissionCount;
+
+  bool get isSubmitted => submissionId != null;
+  bool get isGraded => submissionStatus == 'graded';
+  bool get gradingFailed => submissionStatus == 'failed';
+
+  bool get isOverdue =>
+      !isSubmitted && dueAt != null && dueAt!.isBefore(DateTime.now());
+
+  /// Null when there is no deadline. Negative when it has passed.
+  int? get daysLeft => dueAt == null
+      ? null
+      : dueAt!.difference(DateTime.now()).inHours ~/ 24;
+
+  factory Assignment.fromJson(Map<String, dynamic> j) => Assignment(
+        id: _s(j['id']),
+        classId: _s(j['class_id']),
+        className: _s(j['class_name']),
+        subject: _s(j['subject']),
+        topicId: j['topic_id'] as String?,
+        title: _s(j['title']),
+        instructions: _s(j['instructions']),
+        dueAt: _date(j['due_at']),
+        maxPoints: _i(j['max_points'], 100),
+        submissionId: j['submission_id'] as String?,
+        submissionStatus: j['submission_status'] as String?,
+        aiScore: j['ai_score'] == null ? null : _d(j['ai_score']),
+        submissionCount: _i(j['submission_count']),
+      );
+}
+
+// ===========================================================================
+// Submissions + Gemma's feedback
+// ===========================================================================
+
+class WeakConcept {
+  const WeakConcept({required this.concept, this.why = ''});
+
+  final String concept;
+
+  /// Not "you are weak" — the wrong idea the student appears to be holding.
+  final String why;
+
+  factory WeakConcept.fromJson(Map<String, dynamic> j) =>
+      WeakConcept(concept: _s(j['concept']), why: _s(j['why']));
+}
+
+class Mistake {
+  const Mistake({required this.what, this.whyWrong = '', this.correction = ''});
+
+  final String what;
+  final String whyWrong;
+  final String correction;
+
+  factory Mistake.fromJson(Map<String, dynamic> j) => Mistake(
+        what: _s(j['what']),
+        whyWrong: _s(j['why_wrong']),
+        correction: _s(j['correction']),
+      );
+}
+
+/// Gemma's evaluation of one submission. Never written by a human.
+class AIFeedback {
+  const AIFeedback({
+    this.score = 0,
+    this.verdict = '',
+    this.accuracy = '',
+    this.understanding = '',
+    this.strengths = const [],
+    this.weakConcepts = const [],
+    this.mistakes = const [],
+    this.suggestions = const [],
+    this.nextStep = '',
+    this.generatedBy = '',
+  });
+
+  final double score;
+  final String verdict;
+  final String accuracy;
+  final String understanding;
+  final List<String> strengths;
+  final List<WeakConcept> weakConcepts;
+  final List<Mistake> mistakes;
+  final List<String> suggestions;
+  final String nextStep;
+  final String generatedBy;
+
+  factory AIFeedback.fromJson(Map<String, dynamic> j) => AIFeedback(
+        score: _d(j['score']),
+        verdict: _s(j['verdict']),
+        accuracy: _s(j['accuracy']),
+        understanding: _s(j['understanding']),
+        strengths: _strings(j['strengths']),
+        weakConcepts: _maps(j['weak_concepts']).map(WeakConcept.fromJson).toList(),
+        mistakes: _maps(j['mistakes']).map(Mistake.fromJson).toList(),
+        suggestions: _strings(j['suggestions']),
+        nextStep: _s(j['next_step']),
+        generatedBy: _s(j['generated_by']),
+      );
+}
+
+class Submission {
+  const Submission({
+    required this.id,
+    required this.assignmentId,
+    required this.studentId,
+    required this.content,
+    this.assignmentTitle = '',
+    this.studentName = '',
+    this.status = 'submitted',
+    this.aiScore,
+    this.feedback,
+    this.submittedAt,
+  });
+
+  final String id;
+  final String assignmentId;
+  final String assignmentTitle;
+  final String studentId;
+  final String studentName;
+  final String content;
+  final String status;
+  final double? aiScore;
+  final AIFeedback? feedback;
+  final DateTime? submittedAt;
+
+  bool get isGraded => status == 'graded' && feedback != null;
+  bool get failed => status == 'failed';
+
+  factory Submission.fromJson(Map<String, dynamic> j) => Submission(
+        id: _s(j['id']),
+        assignmentId: _s(j['assignment_id']),
+        assignmentTitle: _s(j['assignment_title']),
+        studentId: _s(j['student_id']),
+        studentName: _s(j['student_name']),
+        content: _s(j['content']),
+        status: _s(j['status'], 'submitted'),
+        aiScore: j['ai_score'] == null ? null : _d(j['ai_score']),
+        feedback: j['ai_feedback'] is Map
+            ? AIFeedback.fromJson(Map<String, dynamic>.from(j['ai_feedback'] as Map))
+            : null,
+        submittedAt: _date(j['submitted_at']),
+      );
+}
+
+// ===========================================================================
+// Teacher's Gemma report
+// ===========================================================================
+
+class StudentInsight {
+  const StudentInsight({
+    required this.studentName,
+    required this.weakIn,
+    required this.reason,
+    required this.recommendation,
+    this.studentId = '',
+  });
+
+  final String studentId;
+  final String studentName;
+  final String weakIn;
+
+  /// The wrong idea they are holding — WHY they are weak, not that they are.
+  final String reason;
+  final String recommendation;
+
+  factory StudentInsight.fromJson(Map<String, dynamic> j) => StudentInsight(
+        studentId: _s(j['student_id']),
+        studentName: _s(j['student_name']),
+        weakIn: _s(j['weak_in']),
+        reason: _s(j['reason']),
+        recommendation: _s(j['recommendation']),
+      );
+}
+
+class CommonMistake {
+  const CommonMistake({
+    required this.mistake,
+    this.studentsAffected = 0,
+    this.teachingNote = '',
+  });
+
+  final String mistake;
+  final int studentsAffected;
+  final String teachingNote;
+
+  factory CommonMistake.fromJson(Map<String, dynamic> j) => CommonMistake(
+        mistake: _s(j['mistake']),
+        studentsAffected: _i(j['students_affected']),
+        teachingNote: _s(j['teaching_note']),
+      );
+}
+
+class ClassReport {
+  const ClassReport({
+    this.headline = '',
+    this.students = const [],
+    this.commonMistakes = const [],
+    this.classRecommendations = const [],
+    this.doingWell = const [],
+    this.generatedBy = '',
+    this.createdAt,
+  });
+
+  final String headline;
+  final List<StudentInsight> students;
+  final List<CommonMistake> commonMistakes;
+  final List<String> classRecommendations;
+  final List<String> doingWell;
+  final String generatedBy;
+  final DateTime? createdAt;
+
+  bool get isEmpty => headline.isEmpty && students.isEmpty;
+
+  factory ClassReport.fromJson(Map<String, dynamic> j) => ClassReport(
+        headline: _s(j['headline']),
+        students: _maps(j['students']).map(StudentInsight.fromJson).toList(),
+        commonMistakes:
+            _maps(j['common_mistakes']).map(CommonMistake.fromJson).toList(),
+        classRecommendations: _strings(j['class_recommendations']),
+        doingWell: _strings(j['doing_well']),
+        generatedBy: _s(j['generated_by']),
+        createdAt: _date(j['created_at']),
+      );
+}
+
+// ===========================================================================
+// Adaptive assessment
+// ===========================================================================
+
+class AssessmentQuestion {
+  const AssessmentQuestion({
+    required this.assessmentId,
+    required this.itemId,
+    required this.position,
+    required this.total,
+    required this.question,
+    required this.options,
+    this.difficulty = 'medium',
+    this.concept = '',
+  });
+
+  final String assessmentId;
+  final String itemId;
+  final int position;
+  final int total;
+  final String question;
+  final List<String> options;
+  final String difficulty;
+  final String concept;
+
+  double get progress => total == 0 ? 0 : (position - 1) / total;
+
+  factory AssessmentQuestion.fromJson(Map<String, dynamic> j) =>
+      AssessmentQuestion(
+        assessmentId: _s(j['assessment_id']),
+        itemId: _s(j['item_id']),
+        position: _i(j['position'], 1),
+        total: _i(j['total'], 1),
+        question: _s(j['question']),
+        options: _strings(j['options']),
+        difficulty: _s(j['difficulty'], 'medium'),
+        concept: _s(j['concept']),
+      );
+}
+
+class AnswerResult {
+  const AnswerResult({
+    required this.isCorrect,
+    required this.correctIndex,
+    required this.asked,
+    required this.correct,
+    required this.total,
+    this.explanation = '',
+    this.finished = false,
+    this.nextQuestion,
+  });
+
+  final bool isCorrect;
+  final int correctIndex;
+  final String explanation;
+  final int asked;
+  final int correct;
+  final int total;
+  final bool finished;
+  final AssessmentQuestion? nextQuestion;
+
+  factory AnswerResult.fromJson(Map<String, dynamic> j) => AnswerResult(
+        isCorrect: _b(j['is_correct']),
+        correctIndex: _i(j['correct_index'], -1),
+        explanation: _s(j['explanation']),
+        asked: _i(j['asked']),
+        correct: _i(j['correct']),
+        total: _i(j['total']),
+        finished: _b(j['finished']),
+        nextQuestion: j['next_question'] is Map
+            ? AssessmentQuestion.fromJson(
+                Map<String, dynamic>.from(j['next_question'] as Map))
+            : null,
+      );
+}
+
+/// Gemma's read of how this student learns. Every number comes from the model.
+class LearningProfile {
+  const LearningProfile({
+    this.learningSpeed = 0,
+    this.confidence = 0,
+    this.criticalThinking = 0,
+    this.problemSolving = 0,
+    this.conceptUnderstanding = 0,
+    this.examReadiness = 0,
+    this.focusLevel = 0,
+    this.consistency = 0,
+    this.strongSubjects = const [],
+    this.weakSubjects = const [],
+    this.recommendations = const [],
+    this.summary = '',
+    this.accuracy = 0,
+    this.questionsAnswered = 0,
+    this.generatedBy = '',
+  });
+
+  final double learningSpeed;
+  final double confidence;
+  final double criticalThinking;
+  final double problemSolving;
+  final double conceptUnderstanding;
+  final double examReadiness;
+  final double focusLevel;
+  final double consistency;
+
+  final List<String> strongSubjects;
+  final List<String> weakSubjects;
+  final List<String> recommendations;
+  final String summary;
+  final double accuracy;
+  final int questionsAnswered;
+  final String generatedBy;
+
+  /// The eight measures, labelled for display. 0–100.
+  List<(String, double)> get metrics => [
+        ('Learning Speed', learningSpeed),
+        ('Confidence', confidence),
+        ('Critical Thinking', criticalThinking),
+        ('Problem Solving', problemSolving),
+        ('Concept Understanding', conceptUnderstanding),
+        ('Exam Readiness', examReadiness),
+        ('Focus Level', focusLevel),
+        ('Consistency', consistency),
+      ];
+
+  factory LearningProfile.fromJson(Map<String, dynamic> j) => LearningProfile(
+        learningSpeed: _d(j['learning_speed']),
+        confidence: _d(j['confidence']),
+        criticalThinking: _d(j['critical_thinking']),
+        problemSolving: _d(j['problem_solving']),
+        conceptUnderstanding: _d(j['concept_understanding']),
+        examReadiness: _d(j['exam_readiness']),
+        focusLevel: _d(j['focus_level']),
+        consistency: _d(j['consistency']),
+        strongSubjects: _strings(j['strong_subjects']),
+        weakSubjects: _strings(j['weak_subjects']),
+        recommendations: _strings(j['recommendations']),
+        summary: _s(j['summary']),
+        accuracy: _d(j['accuracy']),
+        questionsAnswered: _i(j['questions_answered']),
+        generatedBy: _s(j['generated_by']),
+      );
+}
+
+class AssessmentResult {
+  const AssessmentResult({
+    required this.id,
+    required this.subject,
+    required this.asked,
+    required this.correct,
+    required this.profile,
+    this.items = const [],
+  });
+
+  final String id;
+  final String subject;
+  final int asked;
+  final int correct;
+  final LearningProfile profile;
+  final List<Map<String, dynamic>> items;
+
+  factory AssessmentResult.fromJson(Map<String, dynamic> j) => AssessmentResult(
+        id: _s(j['id']),
+        subject: _s(j['subject']),
+        asked: _i(j['asked']),
+        correct: _i(j['correct']),
+        profile: LearningProfile.fromJson(
+            Map<String, dynamic>.from(j['profile'] as Map? ?? {})),
+        items: _maps(j['items']),
+      );
+}
+
+class AssessmentSummary {
+  const AssessmentSummary({
+    required this.id,
+    required this.subject,
+    required this.asked,
+    required this.correct,
+    required this.status,
+    this.profile,
+    this.summary = '',
+    this.completedAt,
+  });
+
+  final String id;
+  final String subject;
+  final int asked;
+  final int correct;
+  final String status;
+  final LearningProfile? profile;
+  final String summary;
+  final DateTime? completedAt;
+
+  double get accuracy => asked == 0 ? 0 : correct / asked * 100;
+
+  factory AssessmentSummary.fromJson(Map<String, dynamic> j) => AssessmentSummary(
+        id: _s(j['id']),
+        subject: _s(j['subject']),
+        asked: _i(j['asked']),
+        correct: _i(j['correct']),
+        status: _s(j['status']),
+        profile: j['profile'] is Map
+            ? LearningProfile.fromJson(
+                Map<String, dynamic>.from(j['profile'] as Map))
+            : null,
+        summary: _s(j['summary']),
+        completedAt: _date(j['completed_at']),
+      );
+}
+
+// ===========================================================================
+// Study plan
+// ===========================================================================
+
+class PlanBlock {
+  const PlanBlock({
+    required this.activity,
+    this.time = '',
+    this.subject = '',
+    this.type = 'learn',
+  });
+
+  final String time;
+  final String activity;
+  final String subject;
+  final String type; // learn | practice | revise | break
+
+  bool get isBreak => type == 'break';
+
+  factory PlanBlock.fromJson(Map<String, dynamic> j) => PlanBlock(
+        time: _s(j['time']),
+        activity: _s(j['activity']),
+        subject: _s(j['subject']),
+        type: _s(j['type'], 'learn'),
+      );
+}
+
+class PlanDay {
+  const PlanDay({this.day = '', this.focus = '', this.blocks = const []});
+
+  final String day;
+  final String focus;
+  final List<PlanBlock> blocks;
+
+  factory PlanDay.fromJson(Map<String, dynamic> j) => PlanDay(
+        day: _s(j['day']),
+        focus: _s(j['focus']),
+        blocks: _maps(j['blocks']).map(PlanBlock.fromJson).toList(),
+      );
+}
+
+class StudyPlan {
+  const StudyPlan({
+    this.id = '',
+    this.overview = '',
+    this.prioritySubjects = const [],
+    this.dailySchedule = const [],
+    this.revisionPlan = const [],
+    this.practiceSessions = const [],
+    this.weeklyGoals = const [],
+    this.breakAdvice = '',
+    this.motivation = '',
+    this.daysUntilExam,
+    this.examDate,
+    this.dailyHours = 0,
+    this.generatedBy = '',
+    this.createdAt,
+  });
+
+  final String id;
+  final String overview;
+  final List<String> prioritySubjects;
+  final List<PlanDay> dailySchedule;
+  final List<String> revisionPlan;
+  final List<String> practiceSessions;
+  final List<String> weeklyGoals;
+  final String breakAdvice;
+  final String motivation;
+  final int? daysUntilExam;
+  final String? examDate;
+  final double dailyHours;
+  final String generatedBy;
+  final DateTime? createdAt;
+
+  bool get isEmpty => dailySchedule.isEmpty && overview.isEmpty;
+
+  factory StudyPlan.fromJson(Map<String, dynamic> j) => StudyPlan(
+        id: _s(j['id']),
+        overview: _s(j['overview']),
+        prioritySubjects: _strings(j['priority_subjects']),
+        dailySchedule: _maps(j['daily_schedule']).map(PlanDay.fromJson).toList(),
+        revisionPlan: _strings(j['revision_plan']),
+        practiceSessions: _strings(j['practice_sessions']),
+        weeklyGoals: _strings(j['weekly_goals']),
+        breakAdvice: _s(j['break_advice']),
+        motivation: _s(j['motivation']),
+        daysUntilExam: j['days_until_exam'] == null ? null : _i(j['days_until_exam']),
+        examDate: j['exam_date'] as String?,
+        dailyHours: _d(j['daily_hours']),
+        generatedBy: _s(j['generated_by']),
+        createdAt: _date(j['created_at']),
+      );
+}
+
+// ===========================================================================
+// AI tutor
+// ===========================================================================
+
+class ChatMessage {
+  const ChatMessage({
+    required this.role,
+    required this.content,
+    this.id = '',
+    this.createdAt,
+    this.pending = false,
+  });
+
+  final String id;
+  final String role; // user | assistant
+  final String content;
+  final DateTime? createdAt;
+
+  /// True while the message is optimistically in the list, awaiting the server.
+  final bool pending;
+
+  bool get isUser => role == 'user';
+
+  factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
+        id: _s(j['id']),
+        role: _s(j['role'], 'assistant'),
+        content: _s(j['content']),
+        createdAt: _date(j['created_at']),
+      );
+}
+
+// ===========================================================================
 // Parent
-// ---------------------------------------------------------------------------
+// ===========================================================================
 
 class Child {
   const Child({
@@ -650,74 +849,174 @@ class Child {
   final String? school;
   final String relationship;
 
-  String get firstName => name.trim().split(' ').first;
+  String get firstName => name.trim().split(RegExp(r'\s+')).first;
 
   String get initials {
-    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty);
+    final parts =
+        name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
     if (parts.isEmpty) return '?';
     if (parts.length == 1) return parts.first[0].toUpperCase();
     return (parts.first[0] + parts.last[0]).toUpperCase();
   }
 
-  factory Child.fromJson(Map<String, dynamic> json) => Child(
-        id: _s(json['id']),
-        name: _s(json['name']),
-        email: _s(json['email']),
-        gradeLevel: json['grade_level'] as String?,
-        school: json['school'] as String?,
-        relationship: _s(json['relationship'], 'parent'),
+  factory Child.fromJson(Map<String, dynamic> j) => Child(
+        id: _s(j['id']),
+        name: _s(j['name']),
+        email: _s(j['email']),
+        gradeLevel: j['grade_level'] as String?,
+        school: j['school'] as String?,
+        relationship: _s(j['relationship'], 'parent'),
       );
 }
 
-/// Growth and wellbeing for one child. Deliberately contains no marks and no
-/// ranking — handing a parent a scoreboard is how a learning tool becomes a
-/// source of pressure.
-class ChildReport {
-  const ChildReport({
+/// Gemma's plain-language read for a parent. No marks as a verdict, no ranking.
+class ParentSummary {
+  const ParentSummary({
+    this.headline = '',
+    this.doingWell = const [],
+    this.needsWork = const [],
+    this.explanation = '',
+    this.howYouCanHelp = '',
+    this.focusAreas = const [],
+    this.summary = '',
+    this.period = 'week',
+    this.generatedBy = '',
+    this.createdAt,
+  });
+
+  final String headline;
+  final List<String> doingWell;
+  final List<String> needsWork;
+  final String explanation;
+
+  /// The single most valuable line on the parent's screen.
+  final String howYouCanHelp;
+  final List<String> focusAreas;
+  final String summary;
+  final String period;
+  final String generatedBy;
+  final DateTime? createdAt;
+
+  factory ParentSummary.fromJson(Map<String, dynamic> j) => ParentSummary(
+        headline: _s(j['headline']),
+        doingWell: _strings(j['doing_well']),
+        needsWork: _strings(j['needs_work']),
+        explanation: _s(j['explanation']),
+        howYouCanHelp: _s(j['how_you_can_help']),
+        focusAreas: _strings(j['focus_areas']),
+        summary: _s(j['summary']),
+        period: _s(j['period'], 'week'),
+        generatedBy: _s(j['generated_by']),
+        createdAt: _date(j['created_at']),
+      );
+}
+
+class ChildProgress {
+  const ChildProgress({
     required this.child,
-    required this.headline,
-    required this.progress,
-    required this.focusArea,
-    required this.howToHelp,
-    required this.wellbeingNote,
-    this.growth = const {},
-    this.summary = const {},
-    this.wellbeing,
-    this.generatedBy = 'engine',
+    this.classes = const [],
+    this.assignmentsTotal = 0,
+    this.submittedCount = 0,
+    this.averageScore = 0,
+    this.recentSubmissions = const [],
+    this.assessments = const [],
+    this.latestProfile,
   });
 
   final Child child;
-  final String headline;
-  final List<String> progress;
-  final String focusArea;
-  final String howToHelp;
-  final String wellbeingNote;
+  final List<Map<String, dynamic>> classes;
+  final int assignmentsTotal;
+  final int submittedCount;
+  final double averageScore;
+  final List<Map<String, dynamic>> recentSubmissions;
+  final List<AssessmentSummary> assessments;
+  final LearningProfile? latestProfile;
 
-  /// Percentage-point movement per DNA metric, over the last month.
-  final Map<String, double> growth;
-  final Map<String, dynamic> summary;
-  final Wellbeing? wellbeing;
-  final String generatedBy;
+  /// Nothing to report on yet — the UI must say so rather than show zeros.
+  bool get isEmpty => submittedCount == 0 && assessments.isEmpty;
 
-  factory ChildReport.fromJson(Map<String, dynamic> json) {
-    final report = Map<String, dynamic>.from(json['report'] as Map? ?? {});
-    final rawGrowth = Map<String, dynamic>.from(json['growth'] as Map? ?? {});
-    final wellbeingJson = json['wellbeing'];
+  factory ChildProgress.fromJson(Map<String, dynamic> j) => ChildProgress(
+        child: Child.fromJson(Map<String, dynamic>.from(j['child'] as Map? ?? {})),
+        classes: _maps(j['classes']),
+        assignmentsTotal: _i(j['assignments_total']),
+        submittedCount: _i(j['submitted_count']),
+        averageScore: _d(j['average_score']),
+        recentSubmissions: _maps(j['recent_submissions']),
+        assessments:
+            _maps(j['assessments']).map(AssessmentSummary.fromJson).toList(),
+        latestProfile: j['latest_profile'] is Map
+            ? LearningProfile.fromJson(
+                Map<String, dynamic>.from(j['latest_profile'] as Map))
+            : null,
+      );
+}
 
-    return ChildReport(
-      child: Child.fromJson(Map<String, dynamic>.from(json['child'] as Map? ?? {})),
-      headline: _s(report['headline']),
-      progress:
-          (report['progress'] as List?)?.map((e) => '$e').toList() ?? const [],
-      focusArea: _s(report['focus_area']),
-      howToHelp: _s(report['how_you_can_help']),
-      wellbeingNote: _s(report['wellbeing_note']),
-      growth: rawGrowth.map((k, v) => MapEntry(k, _d(v))),
-      summary: Map<String, dynamic>.from(json['summary'] as Map? ?? {}),
-      wellbeing: wellbeingJson is Map && wellbeingJson.isNotEmpty
-          ? Wellbeing.fromJson(Map<String, dynamic>.from(wellbeingJson))
-          : null,
-      generatedBy: _s(report['generated_by'], 'engine'),
-    );
-  }
+// ===========================================================================
+// Dashboards
+// ===========================================================================
+
+class StudentDashboard {
+  const StudentDashboard({
+    required this.user,
+    this.classes = const [],
+    this.upcoming = const [],
+    this.recentSubmissions = const [],
+    this.latestProfile,
+    this.assignmentsTotal = 0,
+    this.submittedCount = 0,
+    this.averageScore = 0,
+    this.hasActiveAssessment = false,
+  });
+
+  final UserProfile user;
+  final List<StudentClass> classes;
+  final List<Assignment> upcoming;
+  final List<Submission> recentSubmissions;
+  final LearningProfile? latestProfile;
+  final int assignmentsTotal;
+  final int submittedCount;
+  final double averageScore;
+  final bool hasActiveAssessment;
+
+  /// Not in any class yet — the one thing they need to do first.
+  bool get needsClass => classes.isEmpty;
+
+  factory StudentDashboard.fromJson(Map<String, dynamic> j) => StudentDashboard(
+        user: UserProfile.fromJson(Map<String, dynamic>.from(j['user'] as Map)),
+        classes: _maps(j['classes']).map(StudentClass.fromJson).toList(),
+        upcoming: _maps(j['upcoming']).map(Assignment.fromJson).toList(),
+        recentSubmissions:
+            _maps(j['recent_submissions']).map(Submission.fromJson).toList(),
+        latestProfile: j['latest_profile'] is Map
+            ? LearningProfile.fromJson(
+                Map<String, dynamic>.from(j['latest_profile'] as Map))
+            : null,
+        assignmentsTotal: _i(j['assignments_total']),
+        submittedCount: _i(j['submitted_count']),
+        averageScore: _d(j['average_score']),
+        hasActiveAssessment: _b(j['has_active_assessment']),
+      );
+}
+
+class TeacherDashboard {
+  const TeacherDashboard({
+    required this.user,
+    this.classes = const [],
+    this.totalStudents = 0,
+    this.ungradedCount = 0,
+  });
+
+  final UserProfile user;
+  final List<SchoolClass> classes;
+  final int totalStudents;
+  final int ungradedCount;
+
+  bool get isEmpty => classes.isEmpty;
+
+  factory TeacherDashboard.fromJson(Map<String, dynamic> j) => TeacherDashboard(
+        user: UserProfile.fromJson(Map<String, dynamic>.from(j['user'] as Map)),
+        classes: _maps(j['classes']).map(SchoolClass.fromJson).toList(),
+        totalStudents: _i(j['total_students']),
+        ungradedCount: _i(j['ungraded_count']),
+      );
 }

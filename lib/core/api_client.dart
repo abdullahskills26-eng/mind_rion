@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show Platform, File;
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -90,6 +90,9 @@ class ApiClient {
   Future<dynamic> post(String path, {Object? body}) =>
       _send('POST', path, body: body);
 
+  Future<dynamic> patch(String path, {Object? body}) =>
+      _send('PATCH', path, body: body);
+
   Future<dynamic> delete(String path) => _send('DELETE', path);
 
   Future<dynamic> _send(
@@ -106,13 +109,16 @@ class ApiClient {
     final auth = await token();
     if (auth != null) headers['Authorization'] = 'Bearer $auth';
 
+    final payload = body == null ? null : jsonEncode(body);
+
     late http.Response response;
     try {
       response = switch (method) {
         'GET' => await http.get(uri, headers: headers).timeout(_timeout),
-        'POST' => await http
-            .post(uri, headers: headers, body: body == null ? null : jsonEncode(body))
-            .timeout(_timeout),
+        'POST' =>
+          await http.post(uri, headers: headers, body: payload).timeout(_timeout),
+        'PATCH' =>
+          await http.patch(uri, headers: headers, body: payload).timeout(_timeout),
         'DELETE' => await http.delete(uri, headers: headers).timeout(_timeout),
         _ => throw ApiException('Unsupported method $method'),
       };
@@ -125,32 +131,6 @@ class ApiClient {
     }
 
     return _decode(response);
-  }
-
-  /// Multipart upload — the AI Whiteboard sends a photo of handwritten notes.
-  Future<dynamic> uploadImage(
-    String path,
-    File file, {
-    Map<String, String> fields = const {},
-  }) async {
-    final request = http.MultipartRequest(
-      'POST',
-      Uri.parse('$baseUrl$path'),
-    );
-
-    final auth = await token();
-    if (auth != null) request.headers['Authorization'] = 'Bearer $auth';
-    request.fields.addAll(fields);
-    request.files.add(await http.MultipartFile.fromPath('file', file.path));
-
-    try {
-      final streamed = await request.send().timeout(const Duration(minutes: 3));
-      return _decode(await http.Response.fromStream(streamed));
-    } on ApiException {
-      rethrow;
-    } catch (error) {
-      throw ApiException('Upload failed: $error');
-    }
   }
 
   // A locally hosted 12B model can need more than a minute for its first

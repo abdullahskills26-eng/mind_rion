@@ -1,5 +1,24 @@
+
+# Android Studio will place build artifacts here
+# Backend
+# Flutter/Dart/Pub related
+# Gemma
+# IntelliJ related
+# Local model weights belong in Ollama's model store, never in this repository.
 # Miscellaneous
+# Obfuscation related
+# Symbolication related
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+**/__pycache__/
+**/doc/api/
+**/ios/Flutter/.last_build_id
 *.class
+*.iml
+*.ipr
+*.iws
 *.log
 *.pyc
 *.swp
@@ -7,56 +26,29 @@
 .atom/
 .build/
 .buildlog/
-.history
-.svn/
-.swiftpm/
-migrate_working_dir/
-
-# IntelliJ related
-*.iml
-*.ipr
-*.iws
-.idea/
-
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
 .dart_tool/
 .flutter-plugins-dependencies
+.history
+.idea/
 .pub-cache/
 .pub/
-/build/
-/coverage/
-
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
+.pytest_cache/
+.svn/
+.swiftpm/
 /android/app/debug
 /android/app/profile
 /android/app/release
-
-# Backend
-backend/.venv/
+/build/
+/coverage/
+app.*.map.json
+app.*.symbols
 backend/.env
+backend/.venv/
 backend/__pycache__/
-**/__pycache__/
-*.pyc
-.pytest_cache/
-
-# Gemma
-gemma/.Modelfile.resolved
-# Local model weights belong in Ollama's model store, never in this repository.
-gemma/models/
-gemma/*.gguf
 gemma/*.bin
+gemma/*.gguf
 gemma/*.onnx
 gemma/*.safetensors
+gemma/.Modelfile.resolved
+gemma/models/
+migrate_working_dir/

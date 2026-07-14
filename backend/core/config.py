@@ -1,16 +1,15 @@
 """
-Centralised configuration for the Mindrion backend.
+Configuration.
 
-Every tunable lives here and is driven by environment variables so that the
-same codebase runs unchanged on a laptop (heuristic engine) or with an
-OpenRouter-hosted model.
+Every tunable lives here and comes from an environment variable. Nothing is
+hardcoded, and no secret is ever committed — see .env.example.
 """
+
 from __future__ import annotations
 
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
 
 from dotenv import load_dotenv
 
@@ -19,15 +18,12 @@ PROJECT_ROOT = BACKEND_DIR.parent
 
 load_dotenv(BACKEND_DIR / ".env")
 
-LLMProviderName = Literal["openrouter", "heuristic"]
 
 class Settings:
-    """Runtime settings. Read once at import, exposed via `get_settings()`."""
-
     def __init__(self) -> None:
         # ---------- App ----------
         self.app_name: str = "Mindrion API"
-        self.version: str = "2.0.0"
+        self.version: str = "3.0.0"
         self.debug: bool = _bool("DEBUG", True)
         self.host: str = os.getenv("HOST", "0.0.0.0")
         self.port: int = _int("PORT", 8000)
@@ -37,49 +33,35 @@ class Settings:
         self.supabase_url: str = os.getenv("SUPABASE_URL", "").rstrip("/")
         self.supabase_anon_key: str = os.getenv("SUPABASE_ANON_KEY", "")
         self.supabase_service_key: str = os.getenv("SUPABASE_SERVICE_KEY", "")
-        # Optional: lets us verify JWTs locally (fast path) instead of calling
-        # Supabase on every request. Project Settings -> API -> JWT Secret.
+        # Optional. With it, tokens are verified locally in microseconds instead
+        # of a network round-trip to Supabase on every single request.
         self.supabase_jwt_secret: str = os.getenv("SUPABASE_JWT_SECRET", "")
-        self.supabase_storage_bucket: str = os.getenv(
-            "SUPABASE_STORAGE_BUCKET", "mindrion-uploads"
-        )
 
-        # ---------- LLM ----------
-        # "openrouter" -> Gemma 4 through OpenRouter (no GPU required)
-        # "heuristic"  -> no model required; deterministic data-driven engine
-        self.llm_provider: LLMProviderName = os.getenv(
-            "LLM_PROVIDER", "heuristic"
-        ).lower()  # type: ignore[assignment]
-
-        # OpenRouter
+        # ---------- Gemma 4, via OpenRouter ----------
+        # The key is read from the environment and never written to disk by us.
+        self.openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "").strip()
         self.openrouter_model: str = os.getenv(
             "OPENROUTER_MODEL", "google/gemma-4-31b-it"
         )
+        # OpenRouter uses these for attribution on its dashboard. Harmless, optional.
+        self.openrouter_referer: str = os.getenv("OPENROUTER_REFERER", "https://mindrion.app")
+        self.openrouter_title: str = os.getenv("OPENROUTER_TITLE", "Mindrion")
 
-        # Shared generation knobs
-        self.llm_temperature: float = _float("LLM_TEMPERATURE", 0.7)
+        self.llm_temperature: float = _float("LLM_TEMPERATURE", 0.6)
         self.llm_max_tokens: int = _int("LLM_MAX_TOKENS", 2048)
         self.llm_timeout_seconds: float = _float("LLM_TIMEOUT_SECONDS", 120.0)
         self.llm_max_retries: int = _int("LLM_MAX_RETRIES", 2)
-        # If the model is unreachable or returns garbage, silently fall back to
-        # the deterministic engine so a demo never dies on a cold model.
-        self.llm_fallback_to_heuristic: bool = _bool("LLM_FALLBACK_TO_HEURISTIC", True)
 
-        # ---------- Learning science ----------
-        # Ebbinghaus retention: R = exp(-t / S). Tunable, not magic numbers.
-        self.memory_base_stability_days: float = _float("MEMORY_BASE_STABILITY_DAYS", 1.8)
-        self.memory_review_multiplier: float = _float("MEMORY_REVIEW_MULTIPLIER", 1.9)
-        self.memory_review_threshold: float = _float("MEMORY_REVIEW_THRESHOLD", 0.65)
-        self.mastery_threshold: float = _float("MASTERY_THRESHOLD", 0.8)
-        self.weakness_threshold: float = _float("WEAKNESS_THRESHOLD", 0.55)
-
-        # ---------- Wellbeing ----------
-        self.burnout_daily_minutes_limit: int = _int("BURNOUT_DAILY_MINUTES_LIMIT", 240)
-        self.burnout_late_night_hour: int = _int("BURNOUT_LATE_NIGHT_HOUR", 22)
+        # ---------- Assessment ----------
+        self.assessment_default_questions: int = _int("ASSESSMENT_QUESTIONS", 8)
 
     @property
     def supabase_ready(self) -> bool:
         return bool(self.supabase_url and self.supabase_service_key)
+
+    @property
+    def ai_ready(self) -> bool:
+        return bool(self.openrouter_api_key)
 
     @property
     def auth_url(self) -> str:
@@ -90,15 +72,11 @@ class Settings:
         return f"{self.supabase_url}/rest/v1"
 
     def describe(self) -> dict:
-        """Non-secret snapshot, surfaced on /health for debugging deployments."""
+        """Non-secret snapshot, surfaced on /health. Never contains a key."""
         return {
             "version": self.version,
-            "llm_provider": self.llm_provider,
-            "llm_model": (
-                self.openrouter_model
-                if self.llm_provider == "openrouter"
-                else "deterministic-engine"
-            ),
+            "model": self.openrouter_model,
+            "ai_configured": self.ai_ready,
             "supabase_configured": self.supabase_ready,
             "jwt_fast_path": bool(self.supabase_jwt_secret),
         }

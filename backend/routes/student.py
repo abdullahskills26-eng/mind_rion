@@ -1,544 +1,798 @@
 """
-The student's product: their twin, their exams, their coach.
+The student's product.
 
-Every response here is derived from the student's own rows. There is no branch in
-this file that returns a fixed number, a fixed sentence or a fixed question.
+Join a class with a code → read the topics → submit an assignment and get real
+feedback from Gemma → take an adaptive assessment → get a study plan → ask the
+tutor anything.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 
-from agents.examiner import examiner
-from agents.mentor import classroom, mentor
-from agents.planner import planner
-from agents.support import motivation, psychologist
+from ai.service import AIUnavailable, ai
+
 from core.deps import require_student
 from core.security import AuthUser
-from db.repositories.learning_repo import (
-    artifact_repo,
-    attempt_repo,
-    dna_repo,
-    session_repo,
+from db.repositories.classroom_repo import (
+    assignment_repo,
+    class_repo,
+    enrollment_repo,
+    submission_repo,
+    topic_repo,
 )
-from db.repositories.user_repo import class_repo, enrollment_repo, user_repo
-from db.supabase_client import SupabaseError, supabase
+from db.repositories.learning_repo import (
+    assessment_repo,
+    chat_repo,
+    plan_repo,
+    student_overview,
+)
+from db.repositories.user_repo import user_repo
 from models.schemas import (
-    AttemptResultOut,
-    ClassroomRequest,
-    ExplainRequest,
-    ForecastOut,
-    GeneratePaperRequest,
+    AssessmentAnswer,
+    AssessmentAnswerOut,
+    AssessmentQuestion,
+    AssessmentResultOut,
+    AssessmentStart,
+    AssessmentSummary,
+    AssignmentOut,
+    ChatMessage,
+    ChatRequest,
+    ChatResponse,
     JoinClassRequest,
-    LearningDNAOut,
-    PaperOut,
-    PlanOut,
-    PlanRequest,
-    PredictionRequest,
-    SessionLogRequest,
+    StudentClassOut,
     StudentDashboardOut,
-    SubmitAttemptRequest,
+    StudyPlanOut,
+    StudyPlanRequest,
+    SubmissionCreate,
+    SubmissionOut,
+    TopicOut,
     UserOut,
 )
-from services import memory, prediction, twin
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-# ---------------------------------------------------------------------------
+def _ai_error(exc: AIUnavailable) -> HTTPException:
+    return HTTPException(
+        status_code=503, detail=f"{exc}" + (f" — {exc.hint}" if exc.hint else "")
+    )
+
+
+async def _enrolled_in(class_id: str, student_id: str) -> None:
+    if not await enrollment_repo.is_enrolled(class_id, student_id):
+        raise HTTPException(status_code=403, detail="You are not in that class")
+
+
+# ===========================================================================
 # Dashboard
-# ---------------------------------------------------------------------------
+# ===========================================================================
 
 
 @router.get("/dashboard", response_model=StudentDashboardOut)
 async def dashboard(user: AuthUser = Depends(require_student)) -> StudentDashboardOut:
-    import asyncio
-    context = await twin.load_context(user.id)
     profile = await user_repo.get(user.id)
+    overview = await student_overview(user.id)
+    classes = await enrollment_repo.classes_of(user.id)
 
-    try:
-        snapshot = await supabase.rpc("student_snapshot", {"p_student": user.id})
-    except SupabaseError:
-        snapshot = {}
+    assignments = await assignment_repo.for_student(user.id)
+    submissions = await submission_repo.for_student(user.id)
+    submitted_ids = {str(s["assignment_id"]) for s in submissions}
 
-    wellbeing, nudge = await asyncio.gather(
-        psychologist.run(
-            sessions=context.sessions,
-            attempts=context.attempts,
-            dna=context.dna,
-            student_name=user.name or "You",
-        ),
-        motivation.run(
-            name=(user.name or "You").split()[0],
-            sessions=context.sessions[:14],
-            attempts=context.attempts[:7],
-            events=[],
-        ),
-    )
+    # "Upcoming" means: still not handed in. A done assignment is not upcoming,
+    # however close its deadline.
+    upcoming = [
+        AssignmentOut(**_assignment_fields(a))
+        for a in assignments
+        if str(a["id"]) not in submitted_ids
+    ][:10]
 
-    active_paper = None
-    try:
-        row = await supabase.select_one(
-            "exam_papers",
-            columns="id",
-            filters={
-                "owner_id": f"eq.{user.id}",
-                "is_active": "is.true",
-                "paper_type": "eq.dream_exam",
-            },
-            order="created_at.desc",
-        )
-        active_paper = row["id"] if row else None
-    except SupabaseError:
-        pass
+    active = await assessment_repo.active_for(user.id)
 
     return StudentDashboardOut(
         user=UserOut(**_user_fields(profile, user)),
-        dna=LearningDNAOut(**_dna_fields(context.dna)),
-        snapshot=snapshot if isinstance(snapshot, dict) else {},
-        forecasts=[_forecast_out(f) for f in context.forecasts[:8]],
-        misconceptions=context.misconceptions,
-        wellbeing=wellbeing,
-        motivation=nudge.get("message", ""),
-        active_paper_id=active_paper,
+        classes=[StudentClassOut(**_student_class_fields(c)) for c in classes],
+        upcoming=upcoming,
+        recent_submissions=[
+            SubmissionOut(**_submission_fields(s)) for s in submissions[:5]
+        ],
+        latest_profile=overview.get("latest_profile"),
+        assignments_total=int(overview.get("assignments_total") or 0),
+        submitted_count=int(overview.get("submitted_count") or 0),
+        average_score=float(overview.get("average_score") or 0),
+        has_active_assessment=active is not None,
     )
 
 
-@router.get("/dna", response_model=LearningDNAOut)
-async def get_dna(user: AuthUser = Depends(require_student)) -> LearningDNAOut:
-    """The twin, recomputed live so it always matches the evidence."""
-    profile = await twin.rebuild_dna(user.id, snapshot=False)
-    return LearningDNAOut(**_dna_fields(profile))
+# ===========================================================================
+# Classes
+# ===========================================================================
 
 
-@router.get("/forecasts", response_model=list[ForecastOut])
-async def forecasts(user: AuthUser = Depends(require_student)) -> list[ForecastOut]:
-    """When each concept will be forgotten. Ebbinghaus, over their real stability."""
-    context = await twin.load_context(user.id)
-    return [_forecast_out(f) for f in context.forecasts]
+@router.get("/classes", response_model=list[StudentClassOut])
+async def my_classes(user: AuthUser = Depends(require_student)) -> list[StudentClassOut]:
+    rows = await enrollment_repo.classes_of(user.id)
+    return [StudentClassOut(**_student_class_fields(c)) for c in rows]
 
 
-@router.get("/timeline")
-async def timeline(days: int = 180, user: AuthUser = Depends(require_student)) -> dict:
-    """Learned -> forgot -> revised -> mastered, per concept, with dates."""
-    try:
-        events = await supabase.rpc(
-            "memory_timeline", {"p_student": user.id, "p_days": days}
+@router.post("/classes/join", response_model=StudentClassOut, status_code=201)
+async def join_class(
+    req: JoinClassRequest, user: AuthUser = Depends(require_student)
+) -> StudentClassOut:
+    """Enrol with the code the teacher gave out."""
+    klass = await class_repo.by_code(req.join_code)
+    if not klass:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No class with the code {req.join_code}. Check it with your teacher.",
         )
-    except SupabaseError:
-        events = []
 
-    snapshots = await dna_repo.snapshots_for(user.id, limit=60)
+    await enrollment_repo.join(str(klass["id"]), user.id)
+
+    teacher = await user_repo.get(str(klass["teacher_id"]))
+    return StudentClassOut(
+        id=str(klass["id"]),
+        name=klass["name"],
+        subject=klass["subject"],
+        description=klass.get("description"),
+        teacher_name=(teacher or {}).get("name", ""),
+    )
+
+
+@router.delete("/classes/{class_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def leave_class(class_id: str, user: AuthUser = Depends(require_student)) -> None:
+    await enrollment_repo.leave(class_id, user.id)
+
+
+@router.get("/classes/{class_id}/topics", response_model=list[TopicOut])
+async def class_topics(
+    class_id: str, user: AuthUser = Depends(require_student)
+) -> list[TopicOut]:
+    await _enrolled_in(class_id, user.id)
+    rows = await topic_repo.for_class(class_id)
+    return [
+        TopicOut(
+            id=str(t["id"]),
+            class_id=str(t["class_id"]),
+            title=t["title"],
+            content=t.get("content") or "",
+            resource_url=t.get("resource_url"),
+            position=int(t.get("position") or 0),
+            published=bool(t.get("published", True)),
+            created_at=str(t.get("created_at") or ""),
+        )
+        for t in rows
+        if t.get("published", True)
+    ]
+
+
+# ===========================================================================
+# Assignments and submissions
+# ===========================================================================
+
+
+@router.get("/assignments", response_model=list[AssignmentOut])
+async def my_assignments(
+    user: AuthUser = Depends(require_student),
+) -> list[AssignmentOut]:
+    """Every assignment across every class, with my submission state attached."""
+    assignments = await assignment_repo.for_student(user.id)
+    submissions = await submission_repo.for_student(user.id)
+
+    mine = {str(s["assignment_id"]): s for s in submissions}
+
+    out: list[AssignmentOut] = []
+    for a in assignments:
+        submission = mine.get(str(a["id"]))
+        out.append(
+            AssignmentOut(
+                **_assignment_fields(a),
+                submission_id=str(submission["id"]) if submission else None,
+                submission_status=submission.get("status") if submission else None,
+                ai_score=(
+                    float(submission["ai_score"])
+                    if submission and submission.get("ai_score") is not None
+                    else None
+                ),
+            )
+        )
+    return out
+
+
+@router.get("/assignments/{assignment_id}")
+async def assignment_detail(
+    assignment_id: str, user: AuthUser = Depends(require_student)
+) -> dict[str, Any]:
+    assignment = await assignment_repo.get(assignment_id)
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+
+    await _enrolled_in(str(assignment["class_id"]), user.id)
+
+    submission = await submission_repo.by_student_and_assignment(user.id, assignment_id)
+    topic = assignment.get("topic")
 
     return {
-        "events": events if isinstance(events, list) else [],
-        # The DNA curve over time -- what "confidence +18%" is actually drawn from.
-        "dna_history": [
-            {"captured_at": s.get("captured_at"), **(s.get("metrics") or {})}
-            for s in reversed(snapshots)
-        ],
+        "assignment": _assignment_fields(assignment),
+        "topic": (
+            {
+                "id": str(topic["id"]),
+                "title": topic.get("title"),
+                "content": topic.get("content"),
+            }
+            if topic
+            else None
+        ),
+        "submission": _submission_fields(submission) if submission else None,
     }
 
 
-@router.post("/prediction")
-async def predict(
-    req: PredictionRequest, user: AuthUser = Depends(require_student)
-) -> dict:
-    """Projected grade, and the scenarios that would change it."""
-    context = await twin.load_context(user.id)
+@router.post("/assignments/{assignment_id}/submit", response_model=SubmissionOut)
+async def submit_assignment(
+    assignment_id: str,
+    req: SubmissionCreate,
+    user: AuthUser = Depends(require_student),
+) -> SubmissionOut:
+    """Hand in an answer. Gemma reads it and grades it before this call returns.
 
-    result = prediction.predict(
-        attempts=context.attempts,
-        mastery=context.mastery,
-        misconceptions=context.misconceptions,
-        days_until_exam=req.days_until_exam,
-        daily_minutes=req.daily_minutes,
-    )
-    return result.to_json()
+    Grading is synchronous on purpose: a student who submits and is told "come
+    back later" for their feedback mostly never comes back. The wait is a few
+    seconds and the UI shows it.
+    """
+    assignment = await assignment_repo.get(assignment_id)
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Assignment not found")
 
+    klass = assignment.get("class") or {}
+    await _enrolled_in(str(assignment["class_id"]), user.id)
 
-@router.get("/wellbeing")
-async def wellbeing(user: AuthUser = Depends(require_student)) -> dict:
-    context = await twin.load_context(user.id)
-    result = await psychologist.run(
-        sessions=context.sessions,
-        attempts=context.attempts,
-        dna=context.dna,
-        student_name=user.name or "You",
-    )
-    await artifact_repo.save_wellbeing(
+    # Store the answer first. If Gemma then fails, the student's work is safe and
+    # the submission simply sits in 'grading' until they retry.
+    submission = await submission_repo.upsert(
         {
+            "assignment_id": assignment_id,
             "student_id": user.id,
-            "status": result["status"],
-            "signals": result["signals"],
-            "message": result["message"],
-            "recommended_action": result["recommended_action"],
+            "content": req.content,
+            "status": "grading",
+            "ai_score": None,
+            "ai_feedback": {},
+            "graded_by": None,
+            "graded_at": None,
         }
     )
-    return result
+    submission_id = str(submission["id"])
 
+    topic = assignment.get("topic") or {}
 
-# ---------------------------------------------------------------------------
-# Assessment
-# ---------------------------------------------------------------------------
-
-
-@router.post("/papers/generate", response_model=PaperOut)
-async def generate_paper(
-    req: GeneratePaperRequest, user: AuthUser = Depends(require_student)
-) -> PaperOut:
-    """The Dream Exam: a paper built to find what this student does not know."""
-    context = await twin.load_context(user.id)
-
-    paper = await examiner.run(
-        subject=req.subject,
-        mastery=context.mastery,
-        misconceptions=context.misconceptions,
-        forecasts=context.forecasts,
-        question_count=req.question_count,
-        paper_type=req.paper_type,
-    )
-
-    if not paper.get("questions"):
+    try:
+        feedback = await ai.grade_submission(
+            assignment_title=assignment["title"],
+            instructions=assignment.get("instructions") or "",
+            max_points=int(assignment.get("max_points") or 100),
+            subject=klass.get("subject") or "General",
+            student_answer=req.content,
+            topic_title=topic.get("title"),
+            topic_content=topic.get("content"),
+        )
+    except AIUnavailable as exc:
+        await submission_repo.set_failed(submission_id, str(exc))
         raise HTTPException(
             status_code=503,
             detail=(
-                "No questions available. Apply the seed migration "
-                "(supabase/migrations/0007_seed_curriculum.sql), or connect Gemma 4 "
-                "so questions can be written on demand."
+                f"Your answer was saved, but it could not be marked: {exc}"
+                + (f" — {exc.hint}" if exc.hint else "")
             ),
+        ) from exc
+
+    graded = await submission_repo.set_grade(
+        submission_id,
+        score=float(feedback["score"]),
+        feedback=feedback,
+        model=str(feedback.get("generated_by") or ""),
+    )
+
+    return SubmissionOut(
+        **_submission_fields(
+            graded or {**submission, "ai_feedback": feedback},
+            assignment_title=assignment["title"],
         )
-
-    saved = await artifact_repo.save_paper(
-        {
-            "owner_id": user.id,
-            "title": paper["title"],
-            "subject": paper.get("subject", req.subject),
-            "paper_type": paper.get("paper_type", req.paper_type),
-            "questions": paper["questions"],
-            "time_limit_minutes": paper["time_limit_minutes"],
-            "generated_by": paper["generated_by"],
-            "rationale": paper.get("rationale", ""),
-        }
-    )
-
-    return PaperOut(
-        id=saved.get("id"),
-        title=paper["title"],
-        subject=paper.get("subject", req.subject),
-        paper_type=paper.get("paper_type", req.paper_type),
-        # Strip correct_index before it goes over the wire.
-        questions=[_question_out(q) for q in paper["questions"]],
-        time_limit_minutes=paper["time_limit_minutes"],
-        generated_by=paper["generated_by"],
-        badge=paper.get("badge", "engine"),
-        rationale=paper.get("rationale", ""),
     )
 
 
-@router.get("/papers/assigned")
-async def assigned_papers(user: AuthUser = Depends(require_student)) -> list[dict]:
-    """Class assessments the student can open from their Exam tab.
-
-    A teacher assigning a paper is only useful when it reaches the student's
-    product.  Resolve the student's enrolments first, then return only papers
-    belonging to those classes; this keeps discovery and the access check in
-    ``get_paper`` aligned.
-    """
-    classes = await enrollment_repo.classes_of(user.id)
-    assigned: list[dict] = []
-    for klass in classes:
-        for paper in await artifact_repo.papers_for_class(klass["id"]):
-            assigned.append(
-                {
-                    "id": paper.get("id"),
-                    "title": paper.get("title") or "Class assessment",
-                    "subject": paper.get("subject") or klass.get("subject") or "Mixed",
-                    "class_id": klass["id"],
-                    "class_name": klass.get("name") or "Your class",
-                    "question_count": len(paper.get("questions") or []),
-                    "time_limit_minutes": int(paper.get("time_limit_minutes") or 0),
-                    "generated_by": paper.get("generated_by") or "engine",
-                    "created_at": paper.get("created_at"),
-                }
-            )
-    assigned.sort(key=lambda paper: str(paper.get("created_at") or ""), reverse=True)
-    return assigned
-
-
-@router.get("/papers/{paper_id}", response_model=PaperOut)
-async def get_paper(
-    paper_id: str, user: AuthUser = Depends(require_student)
-) -> PaperOut:
-    paper = await artifact_repo.get_paper(paper_id)
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found")
-
-    if paper.get("owner_id") not in (user.id, None):
-        # Class assessments are readable by the students enrolled in that class.
-        if paper.get("class_id"):
-            enrolled = await enrollment_repo.classes_of(user.id)
-            if paper["class_id"] not in {c["id"] for c in enrolled}:
-                raise HTTPException(status_code=403, detail="This paper is not yours")
-        else:
-            raise HTTPException(status_code=403, detail="This paper is not yours")
-
-    return PaperOut(
-        id=paper["id"],
-        title=paper["title"],
-        subject=paper["subject"],
-        paper_type=paper["paper_type"],
-        questions=[_question_out(q) for q in paper.get("questions") or []],
-        time_limit_minutes=paper["time_limit_minutes"],
-        generated_by=paper.get("generated_by", "engine"),
-        badge="gemma" if paper.get("generated_by", "engine") != "engine" else "engine",
-        rationale=paper.get("rationale") or "",
-    )
-
-
-@router.post("/papers/{paper_id}/submit", response_model=AttemptResultOut)
-async def submit(
-    paper_id: str,
-    req: SubmitAttemptRequest,
+@router.get("/submissions", response_model=list[SubmissionOut])
+async def my_submissions(
     user: AuthUser = Depends(require_student),
-) -> AttemptResultOut:
-    """Submit answers. This is the call that rebuilds the twin."""
-    paper = await artifact_repo.get_paper(paper_id)
-    if not paper:
-        raise HTTPException(status_code=404, detail="Paper not found")
+) -> list[SubmissionOut]:
+    rows = await submission_repo.for_student(user.id)
+    return [SubmissionOut(**_submission_fields(s)) for s in rows]
 
-    questions = paper.get("questions") or []
-    if not questions:
-        raise HTTPException(status_code=422, detail="This paper has no questions")
 
-    if len(req.answers) != len(questions):
-        raise HTTPException(
-            status_code=422,
-            detail=f"Expected {len(questions)} answers, received {len(req.answers)}",
+# ===========================================================================
+# Adaptive assessment
+# ===========================================================================
+
+
+@router.post("/assessment/start", response_model=AssessmentQuestion, status_code=201)
+async def start_assessment(
+    req: AssessmentStart, user: AuthUser = Depends(require_student)
+) -> AssessmentQuestion:
+    """Begin an adaptive assessment. Gemma writes the first question."""
+    # Never leave two assessments open at once — the second would overwrite the
+    # first one's profile.
+    existing = await assessment_repo.active_for(user.id)
+    if existing:
+        await assessment_repo.abandon(str(existing["id"]), user.id)
+
+    assessment = await assessment_repo.start(
+        student_id=user.id, subject=req.subject, target=req.question_count
+    )
+    assessment_id = str(assessment["id"])
+
+    profile = await user_repo.get(user.id)
+
+    try:
+        question = await ai.next_question(
+            subject=req.subject,
+            position=1,
+            target=req.question_count,
+            history=[],
+            grade_level=(profile or {}).get("grade_level"),
         )
+    except AIUnavailable as exc:
+        await assessment_repo.abandon(assessment_id, user.id)
+        raise _ai_error(exc) from exc
 
-    result = await twin.submit_attempt(
-        student_id=user.id,
-        questions=questions,
-        answers=req.answers,
-        paper_id=paper_id,
-        subject=paper.get("subject", "Mixed"),
-        paper_type=paper.get("paper_type", "practice"),
-        duration_seconds=req.duration_seconds,
+    item = await assessment_repo.add_item(
+        {"assessment_id": assessment_id, "position": 1, **question}
     )
 
-    return AttemptResultOut(**result)
-
-
-@router.get("/attempts")
-async def attempts(user: AuthUser = Depends(require_student)) -> list[dict]:
-    return await attempt_repo.history(user.id, limit=30)
-
-
-# ---------------------------------------------------------------------------
-# Coach
-# ---------------------------------------------------------------------------
-
-
-@router.post("/plan", response_model=PlanOut)
-async def plan(req: PlanRequest, user: AuthUser = Depends(require_student)) -> PlanOut:
-    """"You have 48 minutes" -> exactly what to do with them, and what to skip."""
-    context = await twin.load_context(user.id)
-
-    result = await planner.run(
-        available_minutes=req.available_minutes,
-        dna=context.dna,
-        mastery=context.mastery,
-        misconceptions=context.misconceptions,
-        forecasts=context.forecasts,
-        recent_attempts=context.attempts,
-        now=datetime.now(timezone.utc),
+    return AssessmentQuestion(
+        assessment_id=assessment_id,
+        item_id=str(item["id"]),
+        position=1,
+        total=req.question_count,
+        question=question["question"],
+        options=question["options"],
+        difficulty=question["difficulty"],
+        concept=question["concept"],
     )
 
-    saved = await artifact_repo.save_plan(
-        {
-            "student_id": user.id,
-            "available_minutes": req.available_minutes,
-            "headline": result["headline"],
-            "blocks": result["blocks"],
-            "skip": result["skip"],
-            "generated_by": result["generated_by"],
-        }
+
+@router.post("/assessment/{assessment_id}/answer", response_model=AssessmentAnswerOut)
+async def answer_assessment(
+    assessment_id: str,
+    req: AssessmentAnswer,
+    user: AuthUser = Depends(require_student),
+) -> AssessmentAnswerOut:
+    """Answer a question. Gemma sees the result and writes the next one.
+
+    This is what makes it adaptive: the next question does not exist until the
+    previous one has been answered.
+    """
+    assessment = await assessment_repo.get(assessment_id)
+    if not assessment or str(assessment["student_id"]) != user.id:
+        raise HTTPException(status_code=404, detail="Assessment not found")
+    if assessment["status"] != "in_progress":
+        raise HTTPException(status_code=409, detail="This assessment is already finished")
+
+    items = await assessment_repo.items_for(assessment_id)
+    item = next((i for i in items if str(i["id"]) == req.item_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="Question not found")
+    if item.get("answered_at"):
+        raise HTTPException(status_code=409, detail="You already answered that question")
+
+    correct_index = int(item["correct_index"])
+    is_correct = req.answer_index == correct_index
+
+    await assessment_repo.answer_item(
+        str(item["id"]), answer_index=req.answer_index, is_correct=is_correct
     )
 
-    return PlanOut(id=saved.get("id"), **result)
+    asked = int(assessment["asked"]) + 1
+    correct = int(assessment["correct"]) + (1 if is_correct else 0)
+    await assessment_repo.bump_counts(assessment_id, asked=asked, correct=correct)
 
+    total = int(assessment["target_questions"])
+    finished = asked >= total
 
-@router.post("/sessions")
-async def log_session(
-    req: SessionLogRequest, user: AuthUser = Depends(require_student)
-) -> dict:
-    """Log study time. This is what attention span, burnout and consistency read."""
-    now = datetime.now(timezone.utc)
-    row = await session_repo.log(
-        {
-            "student_id": user.id,
-            "plan_id": req.plan_id,
-            "subject": req.subject,
-            "concept": req.concept,
-            "activity": req.activity,
-            "planned_minutes": req.planned_minutes,
-            "actual_minutes": req.actual_minutes,
-            "completed": req.completed,
-            "self_rating": req.self_rating,
-            "started_at": now.isoformat(),
-            "ended_at": now.isoformat(),
-        }
+    result = AssessmentAnswerOut(
+        is_correct=is_correct,
+        correct_index=correct_index,
+        explanation=item.get("explanation") or "",
+        asked=asked,
+        correct=correct,
+        total=total,
+        finished=finished,
     )
 
-    # Behaviour feeds the twin as much as scores do.
-    await twin.rebuild_dna(user.id, snapshot=False)
-    return {"session_id": row.get("id"), "logged": True}
+    if finished:
+        return result
 
+    # Build the history Gemma adapts against.
+    history = _history(items, answered_item_id=str(item["id"]), answer=req.answer_index)
+    profile = await user_repo.get(user.id)
 
-@router.post("/explain")
-async def explain(
-    req: ExplainRequest, user: AuthUser = Depends(require_student)
-) -> dict:
-    """The Mentor. Shaped by their misconceptions, not a generic definition."""
-    context = await twin.load_context(user.id)
+    try:
+        question = await ai.next_question(
+            subject=assessment["subject"],
+            position=asked + 1,
+            target=total,
+            history=history,
+            grade_level=(profile or {}).get("grade_level"),
+        )
+    except AIUnavailable as exc:
+        raise _ai_error(exc) from exc
 
-    row = next(
-        (
-            m
-            for m in context.mastery
-            if str(m.get("concept", "")).lower() == req.concept.lower()
-        ),
-        None,
+    next_item = await assessment_repo.add_item(
+        {"assessment_id": assessment_id, "position": asked + 1, **question}
     )
 
-    result = await mentor.run(
-        concept=req.concept,
-        subject=req.subject,
-        dna=context.dna,
-        misconceptions=context.misconceptions,
-        mastery=float(row["mastery"]) if row else None,
-    )
-
-    await artifact_repo.log_agent_message(
-        {
-            "student_id": user.id,
-            "agent": "mentor",
-            "role": "assistant",
-            "content": result.get("core_idea", ""),
-            "payload": result,
-        }
+    result.next_question = AssessmentQuestion(
+        assessment_id=assessment_id,
+        item_id=str(next_item["id"]),
+        position=asked + 1,
+        total=total,
+        question=question["question"],
+        options=question["options"],
+        difficulty=question["difficulty"],
+        concept=question["concept"],
     )
     return result
 
 
-@router.post("/classroom")
-async def run_classroom(
-    req: ClassroomRequest, user: AuthUser = Depends(require_student)
-) -> dict:
-    """The AI Classroom: a teacher, and a classmate who asks what you won't."""
-    context = await twin.load_context(user.id)
+@router.post("/assessment/{assessment_id}/finish", response_model=AssessmentResultOut)
+async def finish_assessment(
+    assessment_id: str, user: AuthUser = Depends(require_student)
+) -> AssessmentResultOut:
+    """Gemma reads the whole run and writes the learning profile."""
+    assessment = await assessment_repo.get(assessment_id)
+    if not assessment or str(assessment["student_id"]) != user.id:
+        raise HTTPException(status_code=404, detail="Assessment not found")
 
-    result = await classroom.run(topic=req.topic, dna=context.dna, minutes=req.minutes)
+    items = await assessment_repo.items_for(assessment_id)
+    answered = [i for i in items if i.get("answered_at")]
 
-    if result.get("turns"):
-        await artifact_repo.save_classroom(
+    if not answered:
+        raise HTTPException(
+            status_code=422, detail="Answer at least one question before finishing"
+        )
+
+    # Already done: return the stored profile rather than paying for it twice.
+    if assessment["status"] == "completed" and assessment.get("profile"):
+        return AssessmentResultOut(
+            id=assessment_id,
+            subject=assessment["subject"],
+            asked=int(assessment["asked"]),
+            correct=int(assessment["correct"]),
+            profile=assessment["profile"],
+            completed_at=str(assessment.get("completed_at") or ""),
+            items=_review(items),
+        )
+
+    try:
+        profile = await ai.assessment_profile(
+            subject=assessment["subject"],
+            history=_history(items),
+            asked=len(answered),
+            correct=sum(1 for i in answered if i.get("is_correct")),
+        )
+    except AIUnavailable as exc:
+        raise _ai_error(exc) from exc
+
+    saved = await assessment_repo.complete(
+        assessment_id,
+        profile=profile,
+        summary=profile.get("summary", ""),
+        model=str(profile.get("generated_by") or ""),
+    )
+
+    return AssessmentResultOut(
+        id=assessment_id,
+        subject=assessment["subject"],
+        asked=len(answered),
+        correct=sum(1 for i in answered if i.get("is_correct")),
+        profile=profile,
+        completed_at=str((saved or {}).get("completed_at") or ""),
+        items=_review(items),
+    )
+
+
+@router.get("/assessment/history", response_model=list[AssessmentSummary])
+async def assessment_history(
+    user: AuthUser = Depends(require_student),
+) -> list[AssessmentSummary]:
+    rows = await assessment_repo.history(user.id)
+    return [
+        AssessmentSummary(
+            id=str(r["id"]),
+            subject=r["subject"],
+            asked=int(r.get("asked") or 0),
+            correct=int(r.get("correct") or 0),
+            status=r["status"],
+            profile=r.get("profile"),
+            summary=r.get("summary") or "",
+            started_at=str(r.get("started_at") or ""),
+            completed_at=str(r["completed_at"]) if r.get("completed_at") else None,
+        )
+        for r in rows
+    ]
+
+
+@router.delete("/assessment/{assessment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def abandon_assessment(
+    assessment_id: str, user: AuthUser = Depends(require_student)
+) -> None:
+    await assessment_repo.abandon(assessment_id, user.id)
+
+
+# ===========================================================================
+# Study planner
+# ===========================================================================
+
+
+@router.post("/study-plan", response_model=StudyPlanOut, status_code=201)
+async def create_study_plan(
+    req: StudyPlanRequest, user: AuthUser = Depends(require_student)
+) -> StudyPlanOut:
+    """A plan built from the student's real constraints, and their last profile."""
+    profile = await assessment_repo.latest_profile(user.id)
+
+    try:
+        plan = await ai.study_plan(
+            subjects=req.subjects,
+            weak_subjects=req.weak_subjects,
+            daily_hours=req.daily_hours,
+            exam_date=req.exam_date,
+            goals=req.goals,
+            profile=profile,
+        )
+    except AIUnavailable as exc:
+        raise _ai_error(exc) from exc
+
+    saved = await plan_repo.create(
+        {
+            "student_id": user.id,
+            "exam_date": req.exam_date.isoformat() if req.exam_date else None,
+            "subjects": req.subjects,
+            "weak_subjects": req.weak_subjects,
+            "daily_hours": req.daily_hours,
+            "goals": req.goals,
+            "plan": plan,
+            "generated_by": plan.get("generated_by"),
+        }
+    )
+
+    return StudyPlanOut(
+        id=str(saved.get("id") or ""),
+        **plan,
+        exam_date=req.exam_date.isoformat() if req.exam_date else None,
+        daily_hours=req.daily_hours,
+        created_at=str(saved.get("created_at") or ""),
+    )
+
+
+@router.get("/study-plan", response_model=StudyPlanOut)
+async def latest_plan(user: AuthUser = Depends(require_student)) -> StudyPlanOut:
+    row = await plan_repo.latest(user.id)
+    if not row:
+        raise HTTPException(status_code=404, detail="No study plan yet")
+
+    return StudyPlanOut(
+        id=str(row["id"]),
+        **(row.get("plan") or {}),
+        exam_date=str(row["exam_date"]) if row.get("exam_date") else None,
+        daily_hours=float(row.get("daily_hours") or 0),
+        created_at=str(row.get("created_at") or ""),
+    )
+
+
+@router.get("/study-plan/history", response_model=list[StudyPlanOut])
+async def plan_history(user: AuthUser = Depends(require_student)) -> list[StudyPlanOut]:
+    rows = await plan_repo.history(user.id)
+    return [
+        StudyPlanOut(
+            id=str(r["id"]),
+            **(r.get("plan") or {}),
+            exam_date=str(r["exam_date"]) if r.get("exam_date") else None,
+            daily_hours=float(r.get("daily_hours") or 0),
+            created_at=str(r.get("created_at") or ""),
+        )
+        for r in rows
+    ]
+
+
+# ===========================================================================
+# AI tutor
+# ===========================================================================
+
+
+@router.get("/chat", response_model=list[ChatMessage])
+async def chat_history(user: AuthUser = Depends(require_student)) -> list[ChatMessage]:
+    rows = await chat_repo.history(user.id)
+    return [
+        ChatMessage(
+            id=str(r["id"]),
+            role=r["role"],
+            content=r["content"],
+            created_at=str(r.get("created_at") or ""),
+        )
+        for r in rows
+    ]
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def chat(
+    req: ChatRequest, user: AuthUser = Depends(require_student)
+) -> ChatResponse:
+    """Ask the tutor anything. It knows who you are and how you have been doing."""
+    history = await chat_repo.history(user.id, limit=30)
+
+    # Ground the tutor in what the platform actually knows about this student, so
+    # it does not explain loops from scratch to someone who has been graded well
+    # on loops three times.
+    overview = await student_overview(user.id)
+    context = {
+        "classes": overview.get("classes"),
+        "average_score": overview.get("average_score"),
+        "recent_feedback": [
             {
-                "student_id": user.id,
-                "topic": req.topic,
-                "script": result,
-                "generated_by": result["generated_by"],
+                "assignment": s.get("assignment_title"),
+                "score": s.get("ai_score"),
+                "weak_concepts": (s.get("ai_feedback") or {}).get("weak_concepts"),
+            }
+            for s in (overview.get("recent_submissions") or [])[:5]
+        ],
+        "last_assessment_profile": overview.get("latest_profile"),
+    }
+
+    try:
+        reply = await ai.tutor(
+            message=req.message,
+            history=[{"role": m["role"], "content": m["content"]} for m in history],
+            student_context=context,
+        )
+    except AIUnavailable as exc:
+        raise _ai_error(exc) from exc
+
+    # Only persist once the model has actually answered, so a failed call does
+    # not leave an orphaned question in the thread.
+    await chat_repo.add(user.id, "user", req.message)
+    saved = await chat_repo.add(user.id, "assistant", reply)
+
+    return ChatResponse(
+        reply=ChatMessage(
+            id=str(saved.get("id") or ""),
+            role="assistant",
+            content=reply,
+            created_at=str(saved.get("created_at") or ""),
+        ),
+        generated_by=ai.model,
+    )
+
+
+@router.delete("/chat", status_code=status.HTTP_204_NO_CONTENT)
+async def clear_chat(user: AuthUser = Depends(require_student)) -> None:
+    await chat_repo.clear(user.id)
+
+
+# ===========================================================================
+# Serialisation
+# ===========================================================================
+
+
+def _history(
+    items: list[dict[str, Any]],
+    *,
+    answered_item_id: str | None = None,
+    answer: int | None = None,
+) -> list[dict[str, Any]]:
+    """What Gemma sees when deciding the next question, or building the profile."""
+    out: list[dict[str, Any]] = []
+    for item in items:
+        options = item.get("options") or []
+        chosen = item.get("answer_index")
+        correct = item.get("is_correct")
+
+        # The item just answered has not been re-read from the database yet.
+        if answered_item_id and str(item["id"]) == answered_item_id and answer is not None:
+            chosen = answer
+            correct = answer == int(item["correct_index"])
+
+        if chosen is None:
+            continue
+
+        out.append(
+            {
+                "position": item["position"],
+                "concept": item.get("concept"),
+                "difficulty": item.get("difficulty"),
+                "question": item["question"],
+                "correct_answer": (
+                    options[int(item["correct_index"])]
+                    if 0 <= int(item["correct_index"]) < len(options)
+                    else None
+                ),
+                "student_answered": (
+                    options[int(chosen)] if 0 <= int(chosen) < len(options) else None
+                ),
+                "was_correct": bool(correct),
             }
         )
-    return result
+    return out
 
 
-# ---------------------------------------------------------------------------
-# Classes
-# ---------------------------------------------------------------------------
+def _review(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The per-question review the student sees afterwards."""
+    return [
+        {
+            "position": i["position"],
+            "question": i["question"],
+            "options": i.get("options") or [],
+            "correct_index": int(i["correct_index"]),
+            "answer_index": i.get("answer_index"),
+            "is_correct": i.get("is_correct"),
+            "difficulty": i.get("difficulty"),
+            "concept": i.get("concept"),
+            "explanation": i.get("explanation") or "",
+        }
+        for i in items
+        if i.get("answered_at")
+    ]
 
 
-@router.get("/classes")
-async def my_classes(user: AuthUser = Depends(require_student)) -> list[dict]:
-    return await enrollment_repo.classes_of(user.id)
-
-
-@router.post("/classes/join")
-async def join_class(
-    req: JoinClassRequest, user: AuthUser = Depends(require_student)
-) -> dict:
-    klass = await class_repo.get_by_code(req.join_code)
-    if not klass:
-        raise HTTPException(status_code=404, detail="No class with that code")
-
-    await enrollment_repo.join(klass["id"], user.id)
-    return {"joined": True, "class": klass}
-
-
-@router.delete("/classes/{class_id}")
-async def leave_class(class_id: str, user: AuthUser = Depends(require_student)) -> dict:
-    await enrollment_repo.leave(class_id, user.id)
-    return {"left": True}
-
-
-# ---------------------------------------------------------------------------
-# Serialisation
-# ---------------------------------------------------------------------------
-
-
-def _question_out(question: dict) -> dict:
-    """Never send correct_index to a client that has not submitted yet."""
+def _student_class_fields(row: dict[str, Any]) -> dict[str, Any]:
     return {
-        "id": question.get("id"),
-        "text": question.get("text", ""),
-        "options": question.get("options") or [],
-        "subject": question.get("subject"),
-        "topic": question.get("topic") or "General",
-        "difficulty": question.get("difficulty") or "medium",
+        "id": str(row["id"]),
+        "name": row["name"],
+        "subject": row["subject"],
+        "description": row.get("description"),
+        "teacher_name": row.get("teacher_name") or "",
+        "joined_at": str(row.get("joined_at") or ""),
     }
 
 
-def _forecast_out(f: memory.RetentionForecast) -> ForecastOut:
-    return ForecastOut(
-        subject=f.subject,
-        concept=f.concept,
-        retention_now=round(f.retention_now, 4),
-        days_until_forgotten=round(f.days_until_forgotten, 1),
-        predicted_forget_at=f.predicted_forget_at.isoformat(),
-        urgency=f.urgency,
-        alert=memory.human_alert(f),
-    )
-
-
-def _dna_fields(dna: dict) -> dict:
-    keys = (
-        "learning_speed",
-        "confidence",
-        "memory_retention",
-        "attention_span",
-        "revision_quality",
-        "motivation",
-        "critical_thinking",
-        "consistency",
-        "exam_readiness",
-        "resilience",
-    )
+def _assignment_fields(row: dict[str, Any]) -> dict[str, Any]:
+    klass = row.get("class") or {}
     return {
-        **{k: float(dna.get(k) or 0.5) for k in keys},
-        "learning_style": dna.get("learning_style") or "unknown",
-        "peak_hour": dna.get("peak_hour"),
-        "data_points": int(dna.get("data_points") or 0),
-        "confidence_in_model": float(dna.get("confidence_in_model") or 0.0),
-        "narrative": dna.get("narrative"),
-        "updated_at": str(dna.get("updated_at") or ""),
+        "id": str(row["id"]),
+        "class_id": str(row["class_id"]),
+        "class_name": klass.get("name", ""),
+        "subject": klass.get("subject", ""),
+        "topic_id": row.get("topic_id"),
+        "title": row["title"],
+        "instructions": row.get("instructions") or "",
+        "due_at": str(row["due_at"]) if row.get("due_at") else None,
+        "max_points": int(row.get("max_points") or 100),
+        "published": bool(row.get("published", True)),
+        "created_at": str(row.get("created_at") or ""),
     }
 
 
-def _user_fields(profile, user: AuthUser) -> dict:
+def _submission_fields(
+    row: dict[str, Any], *, assignment_title: str = ""
+) -> dict[str, Any]:
+    assignment = row.get("assignment") or {}
+    feedback = row.get("ai_feedback")
+    return {
+        "id": str(row["id"]),
+        "assignment_id": str(row["assignment_id"]),
+        "assignment_title": assignment_title or assignment.get("title", ""),
+        "student_id": str(row["student_id"]),
+        "content": row.get("content") or "",
+        "status": row.get("status") or "submitted",
+        "ai_score": float(row["ai_score"]) if row.get("ai_score") is not None else None,
+        "ai_feedback": feedback if isinstance(feedback, dict) and feedback else None,
+        "submitted_at": str(row.get("submitted_at") or ""),
+        "graded_at": str(row["graded_at"]) if row.get("graded_at") else None,
+    }
+
+
+def _user_fields(profile: dict[str, Any] | None, user: AuthUser) -> dict[str, Any]:
     profile = profile or {}
     return {
         "id": user.id,
@@ -548,6 +802,5 @@ def _user_fields(profile, user: AuthUser) -> dict:
         "avatar_url": profile.get("avatar_url"),
         "grade_level": profile.get("grade_level"),
         "school": profile.get("school"),
-        "onboarded": bool(profile.get("onboarded")),
         "created_at": str(profile.get("created_at") or ""),
     }

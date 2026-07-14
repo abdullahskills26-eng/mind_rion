@@ -2,16 +2,12 @@
 #
 # Deliberately small. We talk to Supabase over PostgREST with httpx rather than
 # the blocking `supabase` SDK (which would park FastAPI's event loop on every
-# database call), and to Gemma 4 over Ollama's / Google AI's HTTP APIs directly.
-# That keeps the dependency surface tiny and the runtime swappable.
-#
-# Ranges rather than hard pins: this project has to install cleanly on whatever
-# Python the GPU machine happens to have.
+# database call), and to Gemma 4 over OpenRouter's HTTP API directly. That keeps
+# the dependency surface tiny and the model swappable by one env var.
 
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
 pydantic[email]>=2.9,<3.0
-python-multipart>=0.0.12
 python-dotenv>=1.0
 httpx>=0.27,<1.0
 python-jose[cryptography]>=3.3,<4.0

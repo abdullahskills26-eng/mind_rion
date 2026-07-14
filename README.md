@@ -1,27 +1,40 @@
 # Mindrion
 
-**An evolving cognitive model of how each student thinks.**
-
-Most AI tutors answer questions. They do not remember that you always forget
-units, that you understand numericals but fail conceptual questions, or that your
-confidence collapses after 8pm. Mindrion builds a **digital twin** of the student
-— strengths, weaknesses, misconceptions, attention span, memory decay — and every
-feature reads from it.
+**An AI education platform. Gemma 4 is the intelligence behind every feature.**
 
 Three roles, three genuinely different products, one API.
 
+```
+teacher  creates a class ──▶ join code ──▶ posts topics + assignments
+                                             │
+student  joins with the code, reads the topic, types an answer
+                                             │
+                                             ▼
+                                    ✦ Gemma marks it ✦
+                                             │
+                      ┌──────────────────────┼──────────────────────┐
+                      ▼                      ▼                      ▼
+              student sees            teacher sees            parent sees
+           what they got wrong     who is weak, and WHY    plain language, and
+             and why, and the      ("confuses nested        one thing to do at
+              next step to take      loops") + what to        home this week
+                                        do about it
+```
+
 ---
 
-## What makes it different
+## What Gemma 4 does
 
-| | |
+| Feature | What the model actually does |
 |---|---|
-| **A wrong answer is a diagnosis, not a mark.** | Every question in the bank maps each wrong option to the *specific error* that would lead a student to pick it. So we don't learn that you were wrong — we learn that you treated velocity as a scalar. |
-| **Forgetting is a date, not a vibe.** | `R(t) = e^(-t/S)`. Stability `S` grows with every successful recall and collapses on failure, so *"you'll forget Integration in 5 days"* is computed from your own recall history. |
-| **The `skip` list.** | The study plan tells you what **not** to revise. *"Don't touch Chapter 6 — you're at 92%. Spend the 40 minutes on vectors."* No other study planner will tell you to do less. |
-| **The Dream Exam.** | A paper built to find what you *don't* know. Mastered concepts are excluded outright; each active misconception gets a question whose distractors include the answer that misconception produces. Your wrong answer confirms *how* you're wrong. |
-| **Shared misconceptions are a teaching gap.** | When many students in a class hold the same wrong rule, the teacher heatmap says so. That's a problem with the lesson, not the class. |
-| **Parents get growth, never a scoreboard.** | No marks, no percentages, no ranking. Movement, wellbeing, and one concrete thing to do this week. Handing a parent a scoreboard is how a learning tool becomes pressure at home. |
+| **Assignment feedback** | Reads the student's typed answer against the assignment and the teacher's topic notes. Returns accuracy, understanding, the *concepts they are weak in and the wrong idea behind each*, specific mistakes with corrections, and the next step. |
+| **Teacher class report** | Reads **every** submission in a class. Names each struggling student, the concept, **why** (the wrong rule they're applying), and one concrete action. Where many students share a mistake, it says so — that's a teaching gap, not a weak class. |
+| **Adaptive assessment** | Writes one question at a time, *after* seeing the answer to the last one. Right → harder. Wrong → drops a level and probes the foundation underneath. Then writes the learning profile from the whole run. |
+| **Study planner** | Takes the exam date, subjects, weak areas and the hours the student actually has, and returns a day-by-day schedule with revision, practice, breaks and weekly goals — inside that hour budget. |
+| **AI tutor** | Free chat, grounded in what the platform knows: their classes, their graded feedback, their last assessment. Explains in any language. Won't do their homework for them. |
+| **Parent summary** | Translates performance into plain language. No marks as a verdict, no ranking against other children. One concrete thing to do at home. |
+
+**If Gemma is unreachable, the app says so.** Nothing is faked, ever — a student shown invented feedback on their own work would be the worst thing this product could do.
 
 ---
 
@@ -29,196 +42,109 @@ Three roles, three genuinely different products, one API.
 
 ### 1. Database
 
-Create a [Supabase](https://supabase.com) project, then:
+Create a [Supabase](https://supabase.com) project → **SQL Editor** → paste
+[`supabase/schema.sql`](supabase/schema.sql) → **Run**.
+
+One file. Idempotent — safe to re-run, and safe on top of an older Mindrion
+database (it migrates the old schema in place and keeps every account).
+
+### 2. Keys
 
 ```bash
 cp backend/.env.example backend/.env
-# fill in SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_KEY
 ```
 
-Apply the migrations — **paste route** (no extra installs):
+Fill in three things:
 
-```bash
-python supabase/apply_migrations.py --print
-# paste the output into the Supabase SQL Editor and run it
+```env
+SUPABASE_URL=https://YOUR-PROJECT.supabase.co
+SUPABASE_ANON_KEY=...
+SUPABASE_SERVICE_KEY=...
+
+# https://openrouter.ai/keys
+OPENROUTER_API_KEY=sk-or-v1-...
+OPENROUTER_MODEL=google/gemma-4-31b-it
 ```
 
-or **direct route**:
+> `google/gemma-4-31b-it:free` also works and costs nothing — useful for a demo.
 
-```bash
-export DATABASE_URL='postgresql://...'   # Settings → Database → Connection string
-pip install 'psycopg[binary]'
-python supabase/apply_migrations.py
-```
+Nothing is hardcoded and no key is committed. `backend/.env` is gitignored.
 
-This creates the three roles, the classroom graph, the question bank (60 seeded
-diagnostic questions across 5 subjects), and the mastery / misconception /
-forgetting tables. Every migration is idempotent — safe to re-run.
-
-### 2. Backend
+### 3. Backend
 
 ```bash
 cd backend
 python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
-./.venv/bin/uvicorn main:app --reload
+./.venv/bin/uvicorn main:app --reload --port 8000
 ```
 
-Check it: <http://localhost:8000/health> · Docs: <http://localhost:8000/docs>
+Check it: <http://localhost:8000/health> — it tells you whether the database and
+the model are both live, and what to do if not. Docs: `/docs`.
 
-### 3. App
+### 4. App
 
 ```bash
 flutter pub get
 flutter run
 ```
 
-Sign up, **pick a role**, and you land in that role's product. Run it three times
-with three emails to see all three.
+Sign up, **pick a role**, and you land in that role's product. Run it three
+times with three emails to see all three.
 
-> **On a real device?** The app needs to reach your machine, not `localhost`:
+> On a real device the app must reach your machine, not `localhost`:
 > `flutter run --dart-define=API_BASE_URL=http://192.168.1.x:8000`
-
----
-
-## OpenRouter
-
-The app is fully functional **with no model installed**. To bring the model online:
-
-1. Get an API key from [OpenRouter](https://openrouter.ai/keys)
-2. Set it in your environment:
-
-```bash
-# Windows (cmd)
-set OPENROUTER_API_KEY=sk-or-v1-your-key-here
-
-# Windows (PowerShell)
-$env:OPENROUTER_API_KEY="sk-or-v1-your-key-here"
-
-# Or set it permanently
-setx OPENROUTER_API_KEY "sk-or-v1-your-key-here"
-```
-
-3. Update `backend/.env`:
-
-```env
-LLM_PROVIDER=openrouter
-OPENROUTER_API_KEY=sk-or-v1-your-key-here
-OPENROUTER_MODEL=google/gemma-4-31b-it
-```
-
-The default model is `google/gemma-4-31b-it`. You can change it to any
-[model available on OpenRouter](https://openrouter.ai/models).
-
-### The two-track design
-
-Every agent tries the model first and falls back to a deterministic path:
-
-```
-Model reachable?  ──yes──▶  the model writes it
-        │
-        no
-        ▼
-  the engine computes it from the student's real rows
-```
-
-The fallback is **not canned text**. It selects questions from the bank using the
-same weakness-targeting logic, allocates study time by the same algorithm, and
-runs the same Ebbinghaus maths. Turning the model on upgrades the *reasoning* — it
-does not switch the features on.
-
-The UI never blurs the line: anything the model wrote carries a **Model** badge,
-anything computed carries an **Engine** badge.
-
-**Switching the model is one line in `.env`:**
-
-```env
-LLM_PROVIDER=openrouter    # Gemma 4 via OpenRouter (no GPU needed)
-LLM_PROVIDER=heuristic     # no model at all
-```
 
 ---
 
 ## Architecture
 
 ```
-Flutter (Riverpod + go_router, role-guarded routing)
+Flutter  (Riverpod · go_router · Material 3 · light + dark)
    │
+   ├── core/ai_service.dart ──── the ONLY path to Gemma from the UI.
+   │                             Screens never call an AI endpoint directly.
    ▼
-FastAPI  ──  role guards: require_student / require_teacher / require_parent
+FastAPI  ── role guards: require_student / require_teacher / require_parent
    │
-   ├── agents/     Examiner · Planner · Mentor · Analyst · Psychologist
-   │               Motivation · Teacher · Parent
-   │                 each: try model  →  else compute
-   ├── llm/        OpenRouterProvider │ NoModelProvider
-   │                 (one interface — nothing above this layer knows which)
-   ├── services/   the learning science:
-   │                 memory · mastery · dna · wellbeing · prediction
-   └── db/         Supabase (async PostgREST over httpx)
+   ├── ai/service.py  ────────── AIService: the ONLY path to Gemma from the server.
+   │   ai/prompts.py  ────────── every prompt, in one file
+   ├── llm/           ────────── OpenRouter transport (model is one env var)
+   ├── db/            ────────── Supabase, async PostgREST over httpx
+   └── routes/        ────────── auth · teacher · student · parent
 ```
 
-### The update loop
+**One gateway, both ends.** `AIService` exists on the server *and* in the app. No
+route and no screen talks to the model directly, so the model, the key, the retry
+policy and the "AI is down" behaviour each live in exactly one place.
 
-Every submitted paper runs the same pipeline. It is the only thing in the codebase
-allowed to write a number about a student:
-
-```
-grade → mastery → misconceptions → forgetting curve → DNA → timeline
-```
-
-Everything downstream — Dream Exam, coach, heatmap, parent report, grade
-prediction — *reads* what this loop writes.
+**Swapping the model is one line** in `.env` — `OPENROUTER_MODEL`. Nothing above
+the transport layer names a model.
 
 ---
 
-## The ten measures
+## Database
 
-All derived from real activity. None is a constant.
+12 tables. Every row is real; nothing is seeded with fake data.
 
-`learning_speed` · `confidence` · `memory_retention` · `attention_span` ·
-`revision_quality` · `motivation` · `critical_thinking` · `consistency` ·
-`exam_readiness` · `resilience`
+`user_profiles` · `classes` · `enrollments` · `parent_links` · `topics` ·
+`assignments` · `submissions` · `assessments` · `assessment_items` ·
+`study_plans` · `chat_messages` · `ai_reports`
 
-Plus `confidence_in_model` — **how much evidence stands behind those ten
-numbers**. A twin built on one quiz is shown as a sketch, not a verdict, and the
-app says so on the screen rather than presenting a guess as a measurement.
+Row Level Security is on for all of them. A student cannot read another student's
+submission; a teacher only sees the students they actually teach; a parent only
+sees a child they are linked to. The API enforces the same rules independently —
+RLS is defence in depth, not the only defence.
 
-Three worth calling out:
-
-- **`critical_thinking`** — accuracy on *hard* questions relative to *easy* ones.
-  90% on easy and 30% on hard is memorisation; 70% and 65% is reasoning.
-- **`attention_span`** — partly measured from whether accuracy *collapses on the
-  later questions of a paper*. Acing Q1–3 and failing Q8–10 is running out of
-  attention, not out of knowledge.
-- **`exam_readiness`** — mastery discounted by decay, then penalised per active
-  misconception. A wrong rule actively *produces* wrong answers; it doesn't merely
-  fail to produce right ones.
+The tutor chat is deliberately **not** visible to parents or teachers. A student
+has to be able to ask a stupid question without their parent reading it.
 
 ---
 
-## Tests
+## Security
 
-```bash
-cd backend && ./.venv/bin/python -m pytest tests/ -v
-```
-
-41 tests over the parts that must not be wrong: the forgetting curve inverts
-correctly, one lucky guess cannot flip a weak concept to mastered,
-effort-up-with-results-down is caught as burnout, misconceptions are costed
-against the projection, and every DNA metric stays inside 0–1.
-
----
-
-## Layout
-
-```
-backend/
-  core/       config · Supabase JWT verification · role guards
-  llm/        provider interface, OpenRouter, and every prompt
-  agents/     the eight agents, each with a computed fallback
-  services/   memory · mastery · dna · wellbeing · prediction · twin
-  db/         async PostgREST client + repositories
-  routes/     auth · student · teacher · parent · notes · system
-  tests/
-supabase/migrations/    0001 identity → 0007 seeded curriculum
-lib/                    app · core · models · providers · widgets
-                        features/{auth, student, teacher, parent}
+- No key is ever hardcoded or committed. Everything comes from the environment.
+- Supabase JWTs are verified properly (locally via `SUPABASE_JWT_SECRET` when
+  set, otherwise against `/auth/v1/user`).
+- Every request is validated by Pydantic before it reaches a handler.
+- Every class-scoped route re-checks ownership. Being a teacher does not entitle
+  you to another teacher's class.

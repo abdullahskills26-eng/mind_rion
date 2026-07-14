@@ -7,20 +7,19 @@ import '../features/auth/splash_screen.dart';
 import '../features/parent/parent_shell.dart';
 import '../features/student/student_shell.dart';
 import '../features/teacher/teacher_shell.dart';
-import '../models/models.dart';
 import '../providers/auth_provider.dart';
 
 /// Role-guarded routing.
 ///
 /// Two rules, enforced on every navigation:
-///   1. Signed out  -> you can only reach /auth.
-///   2. Signed in   -> you can only reach YOUR role's tree. A parent who types
-///                     /teacher is redirected to /parent, not shown a broken
-///                     screen and not left to discover a 403 from the API.
+///   1. Signed out → you can only reach /auth.
+///   2. Signed in  → you can only reach YOUR role's tree. A parent who lands on
+///      /teacher is redirected to /parent — not shown a broken screen, and not
+///      left to discover a 403 from the API.
 ///
 /// This is the client half of the guarantee. The server enforces the same thing
-/// independently via `require_student` / `require_teacher` / `require_parent`,
-/// because a client-side check protects the user experience, not the data.
+/// independently via require_student / require_teacher / require_parent, because
+/// a client-side check protects the experience, not the data.
 final routerProvider = Provider<GoRouter>((ref) {
   final auth = ref.watch(authProvider);
 
@@ -33,7 +32,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       switch (auth) {
         case AuthRestoring():
           // Hold on the splash until we know who this is. Redirecting early is
-          // what makes an app flash the login screen at an already-signed-in user.
+          // what makes an app flash the sign-in screen at a signed-in user.
           return path == '/' ? null : '/';
 
         case SignedOut():
@@ -41,21 +40,15 @@ final routerProvider = Provider<GoRouter>((ref) {
 
         case SignedIn(user: final user):
           final home = user.role.home;
-
-          // Landing on the splash or the auth screen while signed in: go home.
           if (path == '/' || path == '/auth') return home;
-
-          // In someone else's product: send them to their own.
-          final allowed = path.startsWith(home);
-          return allowed ? null : home;
+          return path.startsWith(home) ? null : home;
       }
     },
     routes: [
       GoRoute(path: '/', builder: (_, __) => const SplashScreen()),
       GoRoute(path: '/auth', builder: (_, __) => const AuthScreen()),
 
-      // Each role's tree is a shell with its own bottom navigation. They share
-      // no screens — that is the point.
+      // Three separate trees. They share no screens — that is the point.
       GoRoute(
         path: '/student',
         builder: (_, __) => const StudentShell(),
@@ -104,7 +97,7 @@ class _RouteError extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.explore_off_outlined, size: 48),
+              const Icon(Icons.explore_off_outlined, size: 44),
               const SizedBox(height: 16),
               Text('No screen at $path',
                   style: Theme.of(context).textTheme.titleLarge),
@@ -117,10 +110,3 @@ class _RouteError extends StatelessWidget {
     );
   }
 }
-
-/// A theme that follows the signed-in role, so the whole app is tinted by who
-/// you are the moment you sign in.
-final themeProvider = Provider((ref) {
-  final role = ref.watch(currentUserProvider)?.role ?? Role.student;
-  return role;
-});

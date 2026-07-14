@@ -1,278 +1,23 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
 import '../../app/theme.dart';
 import '../../models/models.dart';
-import '../../providers/data_providers.dart';
 import '../../widgets/kit.dart';
 
-/// The parent product's shared parts.
+/// Widgets that exist only inside the parent product.
 ///
-/// Everything here exists to keep one promise: a parent is shown *movement and
-/// wellbeing*, never a scoreboard. No marks, no percentages presented as a
-/// verdict, no ranking against other children. If a widget in this file would
-/// let a number become a judgement, it does not belong here.
+/// The parent dashboard is the warmest and narrowest of the three. Nothing in
+/// here shouts, nothing in here ranks, and nothing in here puts a raw mark in
+/// front of a parent as a verdict. Every colour comes from the ColorScheme, so
+/// dark mode is free.
 
 // ---------------------------------------------------------------------------
-// Language
+// Identity
 // ---------------------------------------------------------------------------
 
-/// The ten Learning DNA metrics, in words a parent actually uses.
-///
-/// The backend speaks snake_case. A parent never should — `memory_retention`
-/// means nothing at a kitchen table, "how well things stick" means everything.
-const Map<String, String> parentMetricLabels = {
-  'confidence': 'Confidence',
-  'memory_retention': 'How well things stick',
-  'attention_span': 'Focus',
-  'critical_thinking': 'Reasoning',
-  'consistency': 'Steady habits',
-  'motivation': 'Self-motivation',
-  'learning_speed': 'How quickly new ideas land',
-  'exam_readiness': 'Exam readiness',
-  'revision_quality': 'Getting value from revision',
-  'resilience': 'Bouncing back',
-};
-
-/// Never renders a raw key. An unknown metric is humanised rather than dumped.
-String metricLabel(String key) {
-  final known = parentMetricLabels[key];
-  if (known != null) return known;
-
-  final words = key
-      .split(RegExp(r'[_\s-]+'))
-      .where((w) => w.isNotEmpty)
-      .map((w) => w[0].toUpperCase() + w.substring(1).toLowerCase());
-
-  return words.isEmpty ? 'This area' : words.join(' ');
-}
-
-/// Percentage-point movement, spoken plainly. Zero is "no change", not "0%",
-/// because a bare zero reads like a failing mark.
-String formatDelta(double value) {
-  final abs = value.abs();
-  if (abs < 0.05) return 'no change';
-
-  final text = abs == abs.roundToDouble()
-      ? abs.round().toString()
-      : abs.toStringAsFixed(1);
-
-  return value > 0 ? '+$text%' : '-$text%';
-}
-
-String parentGreeting() {
-  final hour = DateTime.now().hour;
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
-}
-
-// ---------------------------------------------------------------------------
-// Wellbeing
-// ---------------------------------------------------------------------------
-
-/// One status, one colour, one word — used identically on the home card, the
-/// wellbeing tab and the child report, so a parent learns it once.
-class WellbeingTone {
-  const WellbeingTone(this.color, this.label, this.icon);
-
-  final Color color;
-  final String label;
-  final IconData icon;
-
-  static WellbeingTone of(String status) => switch (status) {
-        'at_risk' =>
-          const WellbeingTone(AppTheme.critical, 'Needs support', Icons.favorite_rounded),
-        'watch' =>
-          const WellbeingTone(AppTheme.warning, 'Worth watching', Icons.visibility_outlined),
-        _ => const WellbeingTone(AppTheme.good, 'Doing well', Icons.spa_rounded),
-      };
-}
-
-class WellbeingBadge extends StatelessWidget {
-  const WellbeingBadge(this.status, {super.key});
-
-  final String status;
-
-  @override
-  Widget build(BuildContext context) {
-    final tone = WellbeingTone.of(status);
-    return Pill(tone.label, color: tone.color, icon: tone.icon);
-  }
-}
-
-/// The full wellbeing read-out.
-///
-/// Quiet and reassuring when things are fine; unmissable when they are not.
-/// This is the one place the parent product raises its voice — burnout is the
-/// thing a parent can actually act on today.
-class WellbeingCard extends StatelessWidget {
-  const WellbeingCard({
-    super.key,
-    required this.wellbeing,
-    this.childName,
-    this.note = '',
-  });
-
-  final Wellbeing wellbeing;
-  final String? childName;
-
-  /// `report.wellbeing_note` — the warm one-liner, used when the engine has not
-  /// raised anything specific.
-  final String note;
-
-  @override
-  Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    final tone = WellbeingTone.of(wellbeing.status);
-    final loud = wellbeing.isAtRisk;
-    final who = childName == null ? 'Your child' : childName!;
-
-    final body = wellbeing.message.isNotEmpty
-        ? wellbeing.message
-        : (note.isNotEmpty
-            ? note
-            : '$who is studying at a healthy pace. Nothing here needs your '
-                'attention right now.');
-
-    return Panel(
-      tinted: loud || wellbeing.status == 'watch',
-      accent: tone.color,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: tone.color.withValues(alpha: 0.12),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(tone.icon, size: 17, color: tone.color),
-              ),
-              Gap.m,
-              Expanded(
-                child: Text('Wellbeing', style: text.titleLarge),
-              ),
-              WellbeingBadge(wellbeing.status),
-            ],
-          ),
-          Gap.m,
-          Text(
-            body,
-            style: loud
-                ? text.bodyLarge?.copyWith(height: 1.55)
-                : text.bodyMedium,
-          ),
-          if (wellbeing.action.isNotEmpty) ...[
-            Gap.l,
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.card,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: tone.color.withValues(alpha: 0.22)),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.volunteer_activism_rounded, size: 17, color: tone.color),
-                  Gap.m,
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'What helps',
-                          style: text.labelSmall?.copyWith(color: tone.color),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(wellbeing.action, style: text.bodyMedium),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          if (loud && wellbeing.signals.isNotEmpty) ...[
-            Gap.l,
-            Text('What we noticed', style: text.labelSmall),
-            Gap.s,
-            for (final signal in wellbeing.signals)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 7),
-                      child: Container(
-                        width: 5,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          color: tone.color.withValues(alpha: 0.55),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                    Gap.m,
-                    Expanded(child: Text(signal, style: text.bodySmall)),
-                  ],
-                ),
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// A child's wellbeing, fetched on its own so one slow child never blocks the
-/// list. Used by the Wellbeing tab.
-class ChildWellbeingTile extends ConsumerWidget {
-  const ChildWellbeingTile({super.key, required this.child});
-
-  final Child child;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final wellbeing = ref.watch(childWellbeingProvider(child.id));
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            ChildAvatar(child.initials, size: 34),
-            Gap.m,
-            Text(child.name, style: Theme.of(context).textTheme.titleMedium),
-          ],
-        ),
-        Gap.m,
-        wellbeing.when(
-          loading: () => const Panel(
-            child: SizedBox(height: 64, child: Loading()),
-          ),
-          error: (error, _) => Panel(
-            child: Text(
-              'We could not check in on ${child.firstName} just now.',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-          ),
-          data: (data) => WellbeingCard(wellbeing: data, childName: child.firstName),
-        ),
-      ],
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Growth
-// ---------------------------------------------------------------------------
-
+/// A child's initials in a soft circle. Warmer than an avatar with no photo,
+/// and honest — the app never invents a face.
 class ChildAvatar extends StatelessWidget {
   const ChildAvatar(this.initials, {super.key, this.size = 52});
 
@@ -281,187 +26,249 @@ class ChildAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: AppTheme.parent.withValues(alpha: 0.12),
-        shape: BoxShape.circle,
-        border: Border.all(color: AppTheme.parent.withValues(alpha: 0.22)),
-      ),
       alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: scheme.primaryContainer,
+        border: Border.all(
+          color: scheme.primary.withValues(alpha: 0.25),
+          width: 1.5,
+        ),
+      ),
       child: Text(
         initials,
         style: TextStyle(
           fontSize: size * 0.34,
           fontWeight: FontWeight.w800,
-          color: AppTheme.parent,
-          letterSpacing: -0.3,
+          color: scheme.onPrimaryContainer,
+          letterSpacing: 0.2,
         ),
       ),
     );
   }
 }
 
-/// A single "improved" line. Deliberately the warmest thing on the report — it
-/// leads, always, because what a child is getting better at is the news.
-class GrowthRow extends StatelessWidget {
-  const GrowthRow(this.text, {super.key});
+// ---------------------------------------------------------------------------
+// Period
+// ---------------------------------------------------------------------------
 
-  final String text;
+/// Week / Month / Term. Changing this re-reads Gemma's summary for that window —
+/// a parent asking "how was this month?" is a different question from "how was
+/// this week?", and gets a different answer.
+class PeriodSelector extends StatelessWidget {
+  const PeriodSelector({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
 
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 9),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 22,
-            height: 22,
-            decoration: BoxDecoration(
-              color: AppTheme.good.withValues(alpha: 0.12),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(Icons.arrow_upward_rounded, size: 13, color: AppTheme.good),
-          ),
-          Gap.m,
-          Expanded(
-            child: Text(
-              text,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodyLarge
-                  ?.copyWith(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+  final String value;
+  final ValueChanged<String> onChanged;
 
-/// Movement per metric over the last month, as a diverging bar.
-///
-/// Percentage *points of movement* — not a score. Up is warm green, down is a
-/// muted amber that says "worth a look", never "failure".
-class GrowthBars extends StatelessWidget {
-  const GrowthBars({super.key, required this.growth});
+  static const options = <(String, String)>[
+    ('week', 'This week'),
+    ('month', 'This month'),
+    ('term', 'This term'),
+  ];
 
-  final Map<String, double> growth;
+  static String label(String period) => switch (period) {
+        'month' => 'this month',
+        'term' => 'this term',
+        _ => 'this week',
+      };
 
   @override
   Widget build(BuildContext context) {
-    final entries = growth.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
+    final scheme = Theme.of(context).colorScheme;
 
-    final maxAbs = entries.fold<double>(
-      1,
-      (max, e) => e.value.abs() > max ? e.value.abs() : max,
-    );
-
-    return Column(
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
       children: [
-        for (final entry in entries)
-          _Bar(
-            label: metricLabel(entry.key),
-            value: entry.value,
-            maxAbs: maxAbs,
+        for (final (key, text) in options)
+          ChoiceChip(
+            label: Text(text),
+            selected: value == key,
+            onSelected: (_) => onChanged(key),
+            showCheckmark: false,
+            backgroundColor: Colors.transparent,
+            selectedColor: scheme.primaryContainer,
+            side: BorderSide(
+              color: value == key
+                  ? scheme.primary.withValues(alpha: 0.4)
+                  : scheme.outlineVariant,
+            ),
+            labelStyle: TextStyle(
+              fontSize: 12.5,
+              fontWeight: value == key ? FontWeight.w700 : FontWeight.w600,
+              color: value == key
+                  ? scheme.onPrimaryContainer
+                  : scheme.onSurfaceVariant,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           ),
       ],
     );
   }
 }
 
-class _Bar extends StatelessWidget {
-  const _Bar({required this.label, required this.value, required this.maxAbs});
+// ---------------------------------------------------------------------------
+// Gemma's translation
+// ---------------------------------------------------------------------------
 
-  final String label;
-  final double value;
-  final double maxAbs;
+/// One line of "here is what is going well" or "here is what needs practice".
+///
+/// The colour is the whole message. Strengths get [ColorScheme.success];
+/// struggles get [ColorScheme.warning] and never `danger` — a child finding
+/// databases hard is not an incident.
+class WarmPoint extends StatelessWidget {
+  const WarmPoint({
+    super.key,
+    required this.text,
+    required this.icon,
+    required this.color,
+  });
+
+  final String text;
+  final IconData icon;
+  final Color color;
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    final flat = value.abs() < 0.05;
-    final tint = flat
-        ? AppTheme.inkFaint
-        : (value > 0 ? AppTheme.good : AppTheme.warning);
-
-    final factor = (value.abs() / maxAbs).clamp(0.0, 1.0);
+    final t = Theme.of(context);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 9),
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 26,
+            height: 26,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.14),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 15, color: color),
+          ),
+          Gap.m,
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                text,
+                style: t.textTheme.bodyLarge?.copyWith(height: 1.45),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// "What you can do this week."
+///
+/// The single most valuable thing on the parent's screen, and the only card
+/// that gets the filled treatment — a parent who reads nothing else should read
+/// this.
+class HelpCard extends StatelessWidget {
+  const HelpCard({super.key, required this.advice});
+
+  final String advice;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+
+    return Panel(
+      filled: true,
+      padding: const EdgeInsets.all(22),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
+              Container(
+                width: 34,
+                height: 34,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(Icons.volunteer_activism_rounded,
+                    size: 19, color: scheme.primary),
+              ),
+              Gap.m,
               Expanded(
                 child: Text(
-                  label,
-                  style: text.bodyMedium
-                      ?.copyWith(color: AppTheme.ink, fontWeight: FontWeight.w600),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  'What you can do this week',
+                  style: t.textTheme.titleMedium?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
-              ),
-              Gap.s,
-              if (!flat)
-                Icon(
-                  value > 0 ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                  size: 13,
-                  color: tint,
-                ),
-              const SizedBox(width: 3),
-              Text(
-                formatDelta(value),
-                style: text.labelLarge?.copyWith(color: tint, fontWeight: FontWeight.w800),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 8,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FractionallySizedBox(
-                      widthFactor: value < 0 ? factor : 0.0,
-                      child: Container(
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: tint,
-                          borderRadius: const BorderRadius.horizontal(
-                            left: Radius.circular(99),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                Container(width: 1.5, height: 8, color: AppTheme.hairline),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: FractionallySizedBox(
-                      widthFactor: value > 0 ? factor : 0.0,
-                      child: Container(
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: tint,
-                          borderRadius: const BorderRadius.horizontal(
-                            right: Radius.circular(99),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+          Gap.l,
+          Text(
+            advice,
+            style: t.textTheme.bodyLarge?.copyWith(
+              height: 1.6,
+              fontSize: 16,
+              color: scheme.onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A quiet, tinted note. Used for the "no work yet" reply from the server and
+/// for anything else the parent should read but should not be alarmed by.
+class SoftNote extends StatelessWidget {
+  const SoftNote({
+    super.key,
+    required this.text,
+    this.icon = Icons.info_outline_rounded,
+    this.color,
+  });
+
+  final String text;
+  final IconData icon;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final tint = color ?? t.colorScheme.onSurfaceVariant;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: tint.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: tint),
+          Gap.m,
+          Expanded(
+            child: Text(
+              text,
+              style: t.textTheme.bodyMedium?.copyWith(color: t.colorScheme.onSurface),
             ),
           ),
         ],
@@ -471,31 +278,269 @@ class _Bar extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Plumbing
+// The facts, gently
 // ---------------------------------------------------------------------------
 
-/// Pull-to-refresh that still works on an empty or errored screen — the states
-/// where a parent is most likely to try it.
-class PullToRefresh extends StatelessWidget {
-  const PullToRefresh({super.key, required this.onRefresh, required this.child});
+/// A number without the drama. No colour-coded verdict, no big red figure —
+/// context a parent can glance at and move on from.
+class SoftStat extends StatelessWidget {
+  const SoftStat({
+    super.key,
+    required this.value,
+    required this.label,
+    required this.icon,
+  });
 
-  final Future<void> Function() onRefresh;
-  final Widget child;
+  final String value;
+  final String label;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: onRefresh,
-      color: AppTheme.parent,
-      child: LayoutBuilder(
-        builder: (context, constraints) => SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: constraints.maxHeight),
-            child: child,
-          ),
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 18, color: scheme.onSurfaceVariant),
+        Gap.s,
+        Text(
+          value,
+          style: t.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          style: t.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
+    );
+  }
+}
+
+/// One recent hand-in. Title first, score second and muted — the parent product
+/// never leads with a mark.
+class SubmissionRow extends StatelessWidget {
+  const SubmissionRow({super.key, required this.data});
+
+  final Map<String, dynamic> data;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+
+    final title = '${data['assignment_title'] ?? 'Assignment'}';
+    final subject = '${data['subject'] ?? ''}';
+    final rawScore = data['ai_score'];
+    final score = rawScore is num ? rawScore.toDouble() : null;
+    final when = DateTime.tryParse('${data['submitted_at']}')?.toLocal();
+
+    final meta = [
+      if (subject.isNotEmpty) subject,
+      if (when != null) friendlyDate(when),
+    ].join(' · ');
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Row(
+        children: [
+          Icon(Icons.description_outlined, size: 17, color: scheme.onSurfaceVariant),
+          Gap.m,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: t.textTheme.bodyMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (meta.isNotEmpty)
+                  Text(
+                    meta,
+                    style: t.textTheme.bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+              ],
+            ),
+          ),
+          Gap.s,
+          // Deliberately muted. A parent can see it; it is not the headline.
+          if (score != null)
+            Pill('${score.round()}', color: scheme.onSurfaceVariant)
+          else
+            Pill(
+              '${data['status'] ?? 'submitted'}' == 'failed'
+                  ? 'Not graded'
+                  : 'Being read',
+              color: scheme.onSurfaceVariant,
+            ),
+        ],
       ),
     );
   }
+}
+
+/// One assessment. Tap it to see what Gemma read into how the child answered —
+/// the eight measures of the learning profile, as meters.
+class AssessmentCard extends StatefulWidget {
+  const AssessmentCard({super.key, required this.assessment});
+
+  final AssessmentSummary assessment;
+
+  @override
+  State<AssessmentCard> createState() => _AssessmentCardState();
+}
+
+class _AssessmentCardState extends State<AssessmentCard> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+    final a = widget.assessment;
+    final profile = a.profile;
+
+    return Panel(
+      onTap: profile == null ? null : () => setState(() => _open = !_open),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      a.subject.isEmpty ? 'Assessment' : a.subject,
+                      style: t.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      [
+                        '${a.correct} of ${a.asked} right',
+                        if (a.completedAt != null) friendlyDate(a.completedAt!),
+                      ].join(' · '),
+                      style: t.textTheme.bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              if (profile != null)
+                Icon(
+                  _open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                  size: 20,
+                  color: scheme.onSurfaceVariant,
+                ),
+            ],
+          ),
+          Gap.l,
+          Meter(
+            label: 'Answered correctly',
+            value: a.accuracy,
+            trailing: '${a.accuracy.round()}%',
+            color: scheme.primary,
+          ),
+          if (profile != null && _open) ...[
+            Gap.xl,
+            Divider(color: scheme.outlineVariant),
+            Gap.l,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'How ${a.subject.isEmpty ? 'they' : a.subject.toLowerCase()} '
+                    'went, read closely',
+                    style: t.textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const AIBadge(compact: true),
+              ],
+            ),
+            Gap.l,
+            for (final (label, value) in profile.metrics) ...[
+              Meter(label: label, value: value),
+              Gap.m,
+            ],
+            if (profile.summary.isNotEmpty) ...[
+              Gap.s,
+              Text(
+                profile.summary,
+                style: t.textTheme.bodyMedium
+                    ?.copyWith(color: scheme.onSurfaceVariant, height: 1.55),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// "Today", "Yesterday", "3 days ago", then a plain date. Parents do not want to
+/// do arithmetic on a timestamp.
+String friendlyDate(DateTime when) {
+  final now = DateTime.now();
+  final days = DateTime(now.year, now.month, now.day)
+      .difference(DateTime(when.year, when.month, when.day))
+      .inDays;
+
+  if (days == 0) return 'today';
+  if (days == 1) return 'yesterday';
+  if (days > 1 && days < 7) return '$days days ago';
+  return DateFormat('d MMM').format(when);
+}
+
+/// A confirm step before anything destructive. Unlinking is reversible, but a
+/// parent doing it by accident on a long-press should still be asked.
+Future<bool> confirmDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String confirmLabel,
+}) async {
+  final scheme = Theme.of(context).colorScheme;
+
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(title),
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('Keep'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          style: FilledButton.styleFrom(
+            backgroundColor: scheme.errorContainer,
+            foregroundColor: scheme.onErrorContainer,
+          ),
+          child: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+
+  return result ?? false;
 }

@@ -1,19 +1,18 @@
 """
-Health and model status.
+Health.
 
-`/health/model` is the endpoint you hit on the GPU machine to find out why Gemma
-is not answering. It tells you whether the runtime is up, whether the model is
-actually pulled, and gives you the exact command to fix it -- rather than making
-you read a stack trace.
+`/health` is the endpoint you hit to find out why the AI is not answering. It
+tells you whether the database is reachable, whether the key is set, and what to
+do about it — rather than making you read a stack trace.
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter
 
+from ai.service import ai
 from core.config import settings
 from db.supabase_client import supabase
-from llm.registry import get_llm
 from models.schemas import HealthOut
 
 router = APIRouter()
@@ -22,42 +21,30 @@ router = APIRouter()
 @router.get("", response_model=HealthOut)
 async def health() -> HealthOut:
     database_ok = await supabase.health()
-    model = await get_llm().health()
+    ai_status = await ai.health()
 
-    # The API is "healthy" without a model -- the deterministic engine covers
-    # every feature. It is NOT healthy without a database.
+    # The API is only healthy when it can actually do its job. Without the
+    # database there is no product; without Gemma, no AI feature works.
+    healthy = database_ok and ai_status.get("configured", False)
+
     return HealthOut(
-        status="healthy" if database_ok else "degraded",
+        status="healthy" if healthy else "degraded",
         version=settings.version,
         database={
             "configured": settings.supabase_ready,
             "reachable": database_ok,
-            "hint": None if database_ok else "Check SUPABASE_URL / SUPABASE_SERVICE_KEY in backend/.env",
+            "hint": (
+                None
+                if database_ok
+                else "Check SUPABASE_URL and SUPABASE_SERVICE_KEY in backend/.env, "
+                "and that supabase/schema.sql has been applied."
+            ),
         },
-        model=model,
+        ai=ai_status,
     )
-
-
-@router.get("/model")
-async def model_health() -> dict:
-    """Is Gemma up, and if not, exactly what do I run?"""
-    provider = get_llm()
-    status = await provider.health()
-
-    return {
-        **status,
-        "configured_provider": settings.llm_provider,
-        "switch_to_gemma": {
-            "step_1": "Install Ollama: https://ollama.com/download (Windows and macOS)",
-            "step_2": f"ollama pull {settings.gemma_model}",
-            "step_3": "ollama serve",
-            "step_4": "Set LLM_PROVIDER=ollama in backend/.env and restart the API",
-            "or_run": "python backend/scripts/setup_gemma.py  (does all of the above)",
-        },
-    }
 
 
 @router.get("/config")
 async def config() -> dict:
-    """Non-secret runtime config, so you can see what the server actually loaded."""
+    """Non-secret runtime config. Never contains a key."""
     return settings.describe()

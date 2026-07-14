@@ -1,20 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../app/theme.dart';
+import '../../core/ai_service.dart';
+import '../../core/api_client.dart';
 import '../../models/models.dart';
 import '../../providers/data_providers.dart';
 import '../../widgets/kit.dart';
 import 'parent_widgets.dart';
 
-/// One child's report.
+/// The heart of the parent product.
 ///
-/// The order of this screen is the whole product argument. What improved comes
-/// first. What to do about it comes next. There is no mark anywhere on it, and
-/// there is nothing to compare against another child — because the moment a
-/// parent is handed a scoreboard, a learning tool becomes pressure at home, and
-/// pressure is precisely what the wellbeing check exists to catch.
+/// Two sources sit on this screen and they are never blurred together:
+///
+///   * [childProgressProvider] — the facts. Classes, hand-ins, scores. The
+///     database's word, shown quietly.
+///   * [parentSummaryProvider] — Gemma's translation of those facts into plain
+///     language. Null means nobody has asked for one yet: an empty state, not an
+///     error, and never something to fill in with an invented paragraph.
+///
+/// The translation is the hero. The average score exists, and a parent may look
+/// at it, but it is context — not the verdict.
 class ChildDetailScreen extends ConsumerStatefulWidget {
   const ChildDetailScreen({super.key, required this.studentId});
 
@@ -25,485 +31,160 @@ class ChildDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _ChildDetailScreenState extends ConsumerState<ChildDetailScreen> {
-  static const _periods = {
-    'week': 'This week',
-    'month': 'This month',
-    'term': 'This term',
-  };
-
   String _period = 'week';
-  bool _busy = false;
+  bool _generating = false;
+  String? _generateError;
 
-  Future<void> _refresh() async {
-    ref
-      ..invalidate(childReportProvider(widget.studentId))
-      ..invalidate(childGrowthProvider(widget.studentId))
-      ..invalidate(childWellbeingProvider(widget.studentId));
-  }
-
-  Future<void> _regenerate() async {
-    if (_busy) return;
-    setState(() => _busy = true);
+  Future<void> _generate(String firstName) async {
+    setState(() {
+      _generating = true;
+      _generateError = null;
+    });
 
     try {
       await ref
           .read(parentActionsProvider)
-          .generateReport(widget.studentId, period: _period);
-
-      // generateReport only invalidates the report itself; the growth history
-      // and the wellbeing check are recomputed server-side too.
-      ref
-        ..invalidate(childGrowthProvider(widget.studentId))
-        ..invalidate(childWellbeingProvider(widget.studentId));
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Updated — ${_periods[_period]!.toLowerCase()}')),
-      );
+          .generateSummary(widget.studentId, period: _period);
+      if (mounted) {
+        showDone(context, 'Gemma has read $firstName\'s work.');
+      }
+    } on AIException catch (error) {
+      // Gemma is unreachable or unconfigured. Say so; never paper over it.
+      if (mounted) {
+        setState(() => _generateError = error.message);
+        showError(context, error);
+      }
+    } on ApiException catch (error) {
+      // 422 when there is nothing honest to report yet. The server's wording is
+      // already warm and specific — use it.
+      if (mounted) {
+        setState(() => _generateError = error.message);
+        showError(context, error);
+      }
     } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$error')),
-      );
+      if (mounted) {
+        setState(() => _generateError = '$error');
+        showError(context, error);
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _unlink(String name) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Unlink this child?'),
-        content: Text(
-          "You will stop seeing $name's growth and wellbeing. "
-          'Their own account is untouched — nothing they have done is deleted.',
-        ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: AppTheme.critical),
-            child: const Text('Unlink'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !mounted) return;
-
-    try {
-      await ref.read(parentActionsProvider).unlink(widget.studentId);
-      if (!mounted) return;
-      context.go('/parent');
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('$error')));
+      if (mounted) setState(() => _generating = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final report = ref.watch(childReportProvider(widget.studentId));
-    final name = report.valueOrNull?.child.firstName;
+    final progress = ref.watch(childProgressProvider(widget.studentId));
+    final summary = ref.watch(
+      parentSummaryProvider((studentId: widget.studentId, period: _period)),
+    );
+
+    Future<void> refresh() async {
+      ref
+        ..invalidate(childProgressProvider(widget.studentId))
+        ..invalidate(parentSummaryProvider(
+            (studentId: widget.studentId, period: _period)));
+      await ref.read(childProgressProvider(widget.studentId).future);
+    }
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(name ?? 'Your child'),
-        actions: [
-          if (report.hasValue)
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.more_horiz_rounded),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              onSelected: (_) => _unlink(report.value!.child.firstName),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'unlink', child: Text('Unlink child')),
-              ],
-            ),
-          const SizedBox(width: 6),
-        ],
+        title: Text(progress.valueOrNull?.child.firstName ?? 'Your child'),
       ),
-      body: report.when(
-        loading: () => const Loading(message: 'Putting the report together…'),
-        error: (error, _) => PullToRefresh(
-          onRefresh: _refresh,
-          child: ErrorState(error: error, onRetry: _refresh),
-        ),
-        data: (data) => PullToRefresh(
-          onRefresh: _refresh,
-          child: _Report(
-            report: data,
-            studentId: widget.studentId,
-            period: _period,
-            periods: _periods,
-            busy: _busy,
-            onPeriod: (value) => setState(() => _period = value),
-            onRegenerate: _regenerate,
-          ),
-        ),
-      ),
-    );
-  }
-}
+      body: progress.when(
+        loading: () => const Loading(message: 'Gathering their work…'),
+        error: (error, _) => ErrorView(error: error, onRetry: refresh),
+        data: (data) => RefreshIndicator(
+          onRefresh: refresh,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 56),
+            children: [
+              // 1 — who this is.
+              Reveal(child: _ChildHeader(child: data.child)),
+              Gap.xl,
 
-class _Report extends ConsumerWidget {
-  const _Report({
-    required this.report,
-    required this.studentId,
-    required this.period,
-    required this.periods,
-    required this.busy,
-    required this.onPeriod,
-    required this.onRegenerate,
-  });
+              if (data.isEmpty)
+                // 6 — nothing has happened yet. Say that, warmly. Showing a row
+                // of zeros here would be a lie dressed as a measurement, and a
+                // "generate" button that can only ever 422 would be a dead one.
+                Reveal(index: 1, child: _NothingYet(child: data.child))
+              else ...[
+                // 2 — the window Gemma is being asked about.
+                Reveal(
+                  index: 1,
+                  child: PeriodSelector(
+                    value: _period,
+                    onChanged: (period) => setState(() {
+                      _period = period;
+                      _generateError = null;
+                    }),
+                  ),
+                ),
+                Gap.xl,
 
-  final ChildReport report;
-  final String studentId;
-  final String period;
-  final Map<String, String> periods;
-  final bool busy;
-  final ValueChanged<String> onPeriod;
-  final VoidCallback onRegenerate;
+                // 3 + 4 — the translation, and the button that asks for it.
+                Reveal(
+                  index: 2,
+                  child: _SummarySection(
+                    summary: summary,
+                    child: data.child,
+                    period: _period,
+                    generating: _generating,
+                    generateError: _generateError,
+                    onGenerate: () => _generate(data.child.firstName),
+                    onRetry: refresh,
+                  ),
+                ),
+                Gap.xxl,
 
-  int _stat(String key) => (report.summary[key] as num?)?.toInt() ?? 0;
-
-  List<Map<String, dynamic>> _subjects(String key) =>
-      (report.summary[key] as List? ?? [])
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-
-  /// A newly-linked child who has not studied yet. Common at demo time, and it
-  /// must read as "nothing has happened yet", never as "something is broken".
-  bool get _noActivity =>
-      report.progress.isEmpty &&
-      report.growth.isEmpty &&
-      report.headline.isEmpty &&
-      _stat('minutes_last_7_days') == 0 &&
-      _stat('sessions_last_7_days') == 0 &&
-      _stat('concepts_mastered_30d') == 0;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final text = Theme.of(context).textTheme;
-    final child = report.child;
-    final wellbeing = ref.watch(childWellbeingProvider(studentId));
-
-    if (_noActivity) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _Header(child: child),
-            Gap.xl,
-            EmptyState(
-              icon: Icons.wb_twilight_rounded,
-              title: 'Nothing to report yet',
-              message:
-                  '${child.firstName} has not studied on Mindrion yet — which '
-                  'is completely normal for a new account.\n\n'
-                  'As soon as they take a quiz or log a study session, this page '
-                  'fills in: what is genuinely improving, the one area to focus '
-                  'on, and one concrete thing you can do to help. A day or two of '
-                  'activity is usually enough.',
-            ),
-            Gap.l,
-            _Regenerate(
-              period: period,
-              periods: periods,
-              busy: busy,
-              onPeriod: onPeriod,
-              onRegenerate: onRegenerate,
-              generatedBy: report.generatedBy,
-            ),
-          ],
-        ),
-      );
-    }
-
-    final strong = _subjects('strong_subjects');
-    final weak = _subjects('weak_subjects');
-    final minutes = _stat('minutes_last_7_days');
-    final sessions = _stat('sessions_last_7_days');
-    final mastered = _stat('concepts_mastered_30d');
-    final hasStats = minutes > 0 || sessions > 0 || mastered > 0;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _Header(child: child),
-
-          // 1. The headline. One warm sentence, and the room to breathe.
-          if (report.headline.isNotEmpty) ...[
-            Gap.xl,
-            Text(
-              report.headline,
-              style: text.headlineMedium?.copyWith(height: 1.32),
-            ),
-            Gap.l,
-            Row(
-              children: [
-                SourceBadge(report.generatedBy),
-                Gap.s,
-                Text(periods[period] ?? '', style: text.bodySmall),
+                // 5 — the facts, kept in their place: underneath.
+                Reveal(index: 3, child: _Facts(progress: data)),
               ],
-            ),
-          ],
-
-          // 2. What improved. This leads, always.
-          if (report.progress.isNotEmpty) ...[
-            Gap.xxl,
-            SectionHeader(
-              'What is going well',
-              subtitle: 'The things ${child.firstName} genuinely got better at.',
-            ),
-            Panel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final item in report.progress) GrowthRow(item),
-                ],
-              ),
-            ),
-          ],
-
-          // 3. Movement per metric. Not a score — a direction.
-          Gap.xxl,
-          const SectionHeader(
-            'Growth this month',
-            subtitle: 'How they learn is shifting — this is movement, not marks.',
+            ],
           ),
-          Panel(
-            child: report.growth.isEmpty
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.timeline_rounded,
-                          size: 18, color: AppTheme.inkFaint),
-                      Gap.m,
-                      Expanded(
-                        child: Text(
-                          'There is not enough history yet to measure growth. '
-                          'We need a few weeks of activity to compare against — '
-                          'we would rather show you nothing than invent a number.',
-                          style: text.bodyMedium,
-                        ),
-                      ),
-                    ],
-                  )
-                : GrowthBars(growth: report.growth),
-          ),
-
-          // 4. The one thing to work on. Calmly.
-          if (report.focusArea.isNotEmpty) ...[
-            Gap.xxl,
-            const SectionHeader('One thing to focus on'),
-            Panel(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: AppTheme.info.withValues(alpha: 0.10),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.center_focus_weak_rounded,
-                        size: 17, color: AppTheme.info),
-                  ),
-                  Gap.l,
-                  Expanded(
-                    child: Text(
-                      report.focusArea,
-                      style: text.bodyLarge?.copyWith(height: 1.5),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-
-          // 5. The most valuable thing on the screen.
-          if (report.howToHelp.isNotEmpty) ...[
-            Gap.xxl,
-            Panel(
-              tinted: true,
-              accent: AppTheme.parent,
-              padding: const EdgeInsets.all(22),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: AppTheme.parent.withValues(alpha: 0.15),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.lightbulb_rounded,
-                            size: 17, color: AppTheme.parent),
-                      ),
-                      Gap.m,
-                      Expanded(
-                        child: Text(
-                          'What you can do this week',
-                          style: text.titleLarge,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Gap.l,
-                  Text(
-                    report.howToHelp,
-                    style: text.bodyLarge?.copyWith(height: 1.6),
-                  ),
-                ],
-              ),
-            ),
-          ],
-
-          // 6. Wellbeing. Quiet when fine, unmissable when not.
-          Gap.xxl,
-          wellbeing.when(
-            loading: () => const Panel(child: SizedBox(height: 72, child: Loading())),
-            error: (_, __) => report.wellbeingNote.isEmpty
-                ? const SizedBox.shrink()
-                : Panel(child: Text(report.wellbeingNote, style: text.bodyMedium)),
-            data: (data) => WellbeingCard(
-              wellbeing: data,
-              childName: child.firstName,
-              note: report.wellbeingNote,
-            ),
-          ),
-
-          // 7. Effort, not attainment. Minutes and sessions are things a child
-          //    controls; a mark is not, which is why only these are here.
-          if (hasStats) ...[
-            Gap.xxl,
-            const SectionHeader(
-              'The last week',
-              subtitle: 'Effort, not attainment.',
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: StatTile(
-                    value: '$minutes',
-                    label: 'Minutes studied',
-                    icon: Icons.schedule_rounded,
-                    color: AppTheme.parent,
-                  ),
-                ),
-                Gap.m,
-                Expanded(
-                  child: StatTile(
-                    value: '$sessions',
-                    label: 'Study sessions',
-                    icon: Icons.event_available_rounded,
-                    color: AppTheme.parent,
-                  ),
-                ),
-                Gap.m,
-                Expanded(
-                  child: StatTile(
-                    value: '$mastered',
-                    label: 'Topics mastered',
-                    icon: Icons.workspace_premium_rounded,
-                    color: AppTheme.good,
-                    caption: '30 days',
-                  ),
-                ),
-              ],
-            ),
-          ],
-
-          // Subject names, and a soft word about each. Never the mastery number —
-          // a parent does not need a percentage to know where to sit down and help.
-          if (strong.isNotEmpty || weak.isNotEmpty) ...[
-            Gap.xl,
-            Panel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (strong.isNotEmpty)
-                    _Subjects(
-                      title: 'Solid',
-                      subjects: strong,
-                      color: AppTheme.good,
-                      icon: Icons.check_circle_rounded,
-                    ),
-                  if (strong.isNotEmpty && weak.isNotEmpty) Gap.l,
-                  if (weak.isNotEmpty)
-                    _Subjects(
-                      title: 'Needs attention',
-                      subjects: weak,
-                      color: AppTheme.warning,
-                      icon: Icons.brightness_1_rounded,
-                    ),
-                ],
-              ),
-            ),
-          ],
-
-          // 8. The long view.
-          _History(studentId: studentId),
-
-          // 9. Ask for a fresh read.
-          Gap.xxl,
-          _Regenerate(
-            period: period,
-            periods: periods,
-            busy: busy,
-            onPeriod: onPeriod,
-            onRegenerate: onRegenerate,
-            generatedBy: report.generatedBy,
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _Header extends StatelessWidget {
-  const _Header({required this.child});
+// ---------------------------------------------------------------------------
+// 1 — Header
+// ---------------------------------------------------------------------------
+
+class _ChildHeader extends StatelessWidget {
+  const _ChildHeader({required this.child});
 
   final Child child;
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
 
     final subtitle = [
-      if (child.gradeLevel != null && child.gradeLevel!.isNotEmpty)
-        child.gradeLevel!,
-      if (child.school != null && child.school!.isNotEmpty) child.school!,
+      if (child.gradeLevel?.isNotEmpty == true) child.gradeLevel!,
+      if (child.school?.isNotEmpty == true) child.school!,
     ].join(' · ');
 
     return Row(
       children: [
-        ChildAvatar(child.initials, size: 46),
+        ChildAvatar(child.initials, size: 62),
         Gap.l,
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(child.name, style: text.titleLarge),
+              Text(
+                child.name.isEmpty ? child.email : child.name,
+                style: t.textTheme.headlineSmall,
+              ),
               if (subtitle.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(subtitle, style: text.bodySmall),
+                const SizedBox(height: 3),
+                Text(
+                  subtitle,
+                  style: t.textTheme.bodyMedium
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
               ],
             ],
           ),
@@ -513,41 +194,259 @@ class _Header extends StatelessWidget {
   }
 }
 
-class _Subjects extends StatelessWidget {
-  const _Subjects({
-    required this.title,
-    required this.subjects,
-    required this.color,
-    required this.icon,
+// ---------------------------------------------------------------------------
+// 3 + 4 — Gemma's translation
+// ---------------------------------------------------------------------------
+
+class _SummarySection extends StatelessWidget {
+  const _SummarySection({
+    required this.summary,
+    required this.child,
+    required this.period,
+    required this.generating,
+    required this.generateError,
+    required this.onGenerate,
+    required this.onRetry,
   });
 
-  final String title;
-  final List<Map<String, dynamic>> subjects;
-  final Color color;
-  final IconData icon;
+  final AsyncValue<ParentSummary?> summary;
+  final Child child;
+  final String period;
+  final bool generating;
+  final String? generateError;
+  final Future<void> Function() onGenerate;
+  final Future<void> Function() onRetry;
 
   @override
   Widget build(BuildContext context) {
-    final names = subjects
-        .map((s) => '${s['subject'] ?? ''}'.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
+    final scheme = Theme.of(context).colorScheme;
 
-    if (names.isEmpty) return const SizedBox.shrink();
+    // A model call takes seconds. A bare spinner would read as a hang.
+    if (generating) {
+      return Panel(
+        padding: const EdgeInsets.symmetric(vertical: 44, horizontal: 20),
+        child: AIThinking(
+          message: 'Gemma is reviewing ${child.firstName}\'s work…',
+        ),
+      );
+    }
+
+    return summary.when(
+      loading: () => const Panel(
+        padding: EdgeInsets.symmetric(vertical: 44),
+        child: Loading(),
+      ),
+      // A summary that cannot be fetched is an error worth showing honestly —
+      // it is never quietly replaced with a cheerful placeholder.
+      error: (error, _) => Panel(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: ErrorView(error: error, onRetry: onRetry),
+      ),
+      data: (data) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (data == null)
+            _NoSummaryYet(child: child, period: period)
+          else
+            _SummaryBody(summary: data),
+          Gap.l,
+          BusyButton(
+            onPressed: onGenerate,
+            icon: data == null
+                ? Icons.auto_awesome_rounded
+                : Icons.refresh_rounded,
+            label: data == null
+                ? 'Get an update on ${child.firstName}'
+                : 'Refresh this update',
+          ),
+          if (generateError != null) ...[
+            Gap.m,
+            SoftNote(
+              text: generateError!,
+              icon: Icons.hourglass_empty_rounded,
+              color: scheme.warning,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Nobody has asked Gemma yet. Warm, not empty.
+class _NoSummaryYet extends StatelessWidget {
+  const _NoSummaryYet({required this.child, required this.period});
+
+  final Child child;
+  final String period;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+
+    return Panel(
+      filled: true,
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.auto_awesome_rounded, size: 26, color: scheme.primary),
+          Gap.l,
+          Text(
+            'Get an update on ${child.firstName}',
+            style: t.textTheme.headlineSmall,
+          ),
+          Gap.s,
+          Text(
+            'Gemma will read the work ${child.firstName} has handed in '
+            '${PeriodSelector.label(period)} and explain, in plain language, what '
+            'is going well, what is proving hard, and one thing you could do at '
+            'home to help.',
+            style: t.textTheme.bodyLarge?.copyWith(
+              color: scheme.onSurface,
+              height: 1.6,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The product itself.
+class _SummaryBody extends StatelessWidget {
+  const _SummaryBody({required this.summary});
+
+  final ParentSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          title,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color),
-        ),
-        Gap.s,
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
+        // The headline. Big, warm, given room to breathe.
+        if (summary.headline.isNotEmpty) ...[
+          Text(
+            summary.headline,
+            style: t.textTheme.headlineMedium?.copyWith(height: 1.25),
+          ),
+          Gap.l,
+        ],
+
+        // The explanation. This IS the product — the number turned into a
+        // sentence a parent can do something with.
+        if (summary.explanation.isNotEmpty) ...[
+          Text(
+            summary.explanation,
+            style: t.textTheme.bodyLarge?.copyWith(
+              fontSize: 16.5,
+              height: 1.65,
+              color: scheme.onSurface,
+            ),
+          ),
+          Gap.xl,
+        ],
+
+        if (summary.doingWell.isNotEmpty) ...[
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Going well',
+                  style: t.textTheme.titleMedium?.copyWith(color: scheme.success),
+                ),
+                Gap.s,
+                for (final point in summary.doingWell)
+                  WarmPoint(
+                    text: point,
+                    icon: Icons.trending_up_rounded,
+                    color: scheme.success,
+                  ),
+              ],
+            ),
+          ),
+          Gap.l,
+        ],
+
+        // Honest, but calm. `warning`, never `danger` — this is a child, not an
+        // incident.
+        if (summary.needsWork.isNotEmpty) ...[
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Needs more practice',
+                  style: t.textTheme.titleMedium?.copyWith(color: scheme.warning),
+                ),
+                Gap.s,
+                for (final point in summary.needsWork)
+                  WarmPoint(
+                    text: point,
+                    icon: Icons.self_improvement_rounded,
+                    color: scheme.warning,
+                  ),
+              ],
+            ),
+          ),
+          Gap.l,
+        ],
+
+        // The most valuable thing on the screen.
+        if (summary.howYouCanHelp.isNotEmpty) ...[
+          HelpCard(advice: summary.howYouCanHelp),
+          Gap.l,
+        ],
+
+        if (summary.focusAreas.isNotEmpty) ...[
+          Text(
+            'Worth focusing on',
+            style: t.textTheme.titleSmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          Gap.s,
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final area in summary.focusAreas)
+                Pill(area, color: scheme.primary),
+            ],
+          ),
+          Gap.l,
+        ],
+
+        if (summary.summary.isNotEmpty) ...[
+          Text(
+            summary.summary,
+            style: t.textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.6,
+            ),
+          ),
+          Gap.l,
+        ],
+
+        // Who wrote this, and when. The app never lets a model's words pass for
+        // a teacher's.
+        Row(
           children: [
-            for (final name in names) Pill(name, color: color, icon: icon),
+            const AIBadge(),
+            Gap.s,
+            Expanded(
+              child: Text(
+                summary.createdAt == null
+                    ? 'Written by Gemma'
+                    : 'Written by Gemma ${friendlyDate(summary.createdAt!)}',
+                style: t.textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
           ],
         ),
       ],
@@ -555,156 +454,247 @@ class _Subjects extends StatelessWidget {
   }
 }
 
-/// Confidence and memory over time. The curve behind "+18%".
-class _History extends ConsumerWidget {
-  const _History({required this.studentId});
+// ---------------------------------------------------------------------------
+// 5 — The facts, gently
+// ---------------------------------------------------------------------------
 
-  final String studentId;
+class _Facts extends StatelessWidget {
+  const _Facts({required this.progress});
 
-  List<double> _series(List<Map<String, dynamic>> history, String key) => history
-      .map((snapshot) => (snapshot[key] as num?)?.toDouble())
-      .whereType<double>()
-      .toList();
+  final ChildProgress progress;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final growth = ref.watch(childGrowthProvider(studentId));
-    final history = growth.valueOrNull;
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
 
-    // Silent on loading and on failure. The report above it is the point; a
-    // missing chart is not worth an error message to a parent.
-    if (history == null || history.length < 2) return const SizedBox.shrink();
+    final classNames = progress.classes
+        .map((c) => '${c['name'] ?? ''}')
+        .where((name) => name.isNotEmpty)
+        .toList();
 
-    final sorted = [...history]..sort((a, b) {
-        final left = '${a['date'] ?? a['captured_at'] ?? a['created_at'] ?? ''}';
-        final right = '${b['date'] ?? b['captured_at'] ?? b['created_at'] ?? ''}';
-        return left.compareTo(right);
-      });
-
-    final confidence = _series(sorted, 'confidence');
-    final memory = _series(sorted, 'memory_retention');
-
-    if (confidence.length < 2 && memory.length < 2) {
-      return const SizedBox.shrink();
-    }
+    final handedIn = progress.assignmentsTotal == 0
+        ? 0.0
+        : progress.submittedCount / progress.assignmentsTotal * 100;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Gap.xxl,
         const SectionHeader(
-          'Over time',
-          subtitle: 'The shape of the last few weeks.',
+          'The details',
+          subtitle: 'The facts behind the summary, if you want them.',
         ),
+
+        if (classNames.isNotEmpty) ...[
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Classes', style: t.textTheme.titleMedium),
+                Gap.m,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final name in classNames)
+                      Pill(name, icon: Icons.school_outlined),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Gap.l,
+        ],
+
         Panel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (confidence.length >= 2) ...[
-                Text(
-                  metricLabel('confidence'),
-                  style: Theme.of(context).textTheme.titleMedium,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: SoftStat(
+                      icon: Icons.assignment_turned_in_outlined,
+                      value: progress.assignmentsTotal == 0
+                          ? '${progress.submittedCount}'
+                          : '${progress.submittedCount} of '
+                              '${progress.assignmentsTotal}',
+                      label: 'Handed in',
+                    ),
+                  ),
+                  Gap.l,
+                  Expanded(
+                    child: SoftStat(
+                      icon: Icons.psychology_outlined,
+                      value: '${progress.assessments.length}',
+                      label: progress.assessments.length == 1
+                          ? 'Assessment taken'
+                          : 'Assessments taken',
+                    ),
+                  ),
+                ],
+              ),
+              if (progress.assignmentsTotal > 0) ...[
+                Gap.xl,
+                Meter(
+                  label: 'Work handed in',
+                  value: handedIn,
+                  trailing: '${handedIn.round()}%',
+                  color: scheme.primary,
                 ),
-                Gap.s,
-                TrendLine(values: confidence, color: AppTheme.parent),
               ],
-              if (confidence.length >= 2 && memory.length >= 2) Gap.xl,
-              if (memory.length >= 2) ...[
-                Text(
-                  metricLabel('memory_retention'),
-                  style: Theme.of(context).textTheme.titleMedium,
+              if (progress.submittedCount > 0) ...[
+                Gap.l,
+                // Context, not a verdict. Tinted with the role's own colour
+                // rather than a pass/fail red, and never given the top of the
+                // screen.
+                Meter(
+                  label: 'Average score so far',
+                  value: progress.averageScore,
+                  trailing: '${progress.averageScore.round()}',
+                  color: scheme.primary,
                 ),
                 Gap.s,
-                TrendLine(values: memory, color: AppTheme.good),
+                Text(
+                  'One number cannot say how a child is learning. The summary '
+                  'above can.',
+                  style: t.textTheme.bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
               ],
             ],
           ),
+        ),
+
+        if (progress.recentSubmissions.isNotEmpty) ...[
+          Gap.l,
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Recently handed in', style: t.textTheme.titleMedium),
+                Gap.s,
+                for (final submission in progress.recentSubmissions.take(5))
+                  SubmissionRow(data: submission),
+              ],
+            ),
+          ),
+        ],
+
+        if (progress.assessments.isNotEmpty) ...[
+          Gap.xxl,
+          const SectionHeader(
+            'Assessments',
+            subtitle: 'Tap one to see what Gemma read into how they answered.',
+          ),
+          for (final assessment in progress.assessments) ...[
+            AssessmentCard(assessment: assessment),
+            Gap.m,
+          ],
+        ],
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6 — Nothing yet
+// ---------------------------------------------------------------------------
+
+/// A newly-linked child with no activity. The most common first thing a parent
+/// sees, so it has to feel like a beginning rather than a fault.
+class _NothingYet extends StatelessWidget {
+  const _NothingYet({required this.child});
+
+  final Child child;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Panel(
+          filled: true,
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.spa_outlined, size: 26, color: scheme.primary),
+              Gap.l,
+              Text(
+                'Nothing to report yet',
+                style: t.textTheme.headlineSmall,
+              ),
+              Gap.s,
+              Text(
+                '${child.firstName} has not handed in any work or taken an '
+                'assessment yet, so there is nothing honest to tell you. Rather '
+                'than show you a page of zeros, Mindrion would rather show you '
+                'nothing at all.',
+                style: t.textTheme.bodyLarge
+                    ?.copyWith(height: 1.6, color: scheme.onSurface),
+              ),
+            ],
+          ),
+        ),
+        Gap.xl,
+        Text('What will appear here', style: t.textTheme.titleMedium),
+        Gap.m,
+        const _Coming(
+          icon: Icons.auto_awesome_rounded,
+          text: 'Gemma\'s plain-language read of how they are getting on — and '
+              'one thing you can do this week to help.',
+        ),
+        const _Coming(
+          icon: Icons.assignment_turned_in_outlined,
+          text: 'The assignments they have handed in, and how they were marked.',
+        ),
+        const _Coming(
+          icon: Icons.psychology_outlined,
+          text: 'What their assessments show about how they learn — how quickly, '
+              'how confidently, how consistently.',
+        ),
+        Gap.xl,
+        SoftNote(
+          text: 'Nothing here needs doing. It fills itself the moment '
+              '${child.firstName} hands something in.',
+          icon: Icons.schedule_rounded,
         ),
       ],
     );
   }
 }
 
-class _Regenerate extends StatelessWidget {
-  const _Regenerate({
-    required this.period,
-    required this.periods,
-    required this.busy,
-    required this.onPeriod,
-    required this.onRegenerate,
-    required this.generatedBy,
-  });
+class _Coming extends StatelessWidget {
+  const _Coming({required this.icon, required this.text});
 
-  final String period;
-  final Map<String, String> periods;
-  final bool busy;
-  final ValueChanged<String> onPeriod;
-  final VoidCallback onRegenerate;
-  final String generatedBy;
+  final IconData icon;
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    return Panel(
-      child: Column(
+    final t = Theme.of(context);
+    final scheme = t.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SectionHeader(
-            'Ask for a fresh report',
-            subtitle: 'Choose how far back to look.',
-          ),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final entry in periods.entries)
-                ChoiceChip(
-                  label: Text(entry.value),
-                  selected: period == entry.key,
-                  onSelected: busy ? null : (_) => onPeriod(entry.key),
-                  selectedColor: AppTheme.parent.withValues(alpha: 0.14),
-                  showCheckmark: false,
-                  labelStyle: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: period == entry.key ? AppTheme.parent : AppTheme.inkSoft,
-                  ),
-                  side: BorderSide(
-                    color: period == entry.key
-                        ? AppTheme.parent.withValues(alpha: 0.35)
-                        : AppTheme.hairline,
-                  ),
-                ),
-            ],
-          ),
-          Gap.l,
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: busy ? null : onRegenerate,
-              icon: busy
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.auto_awesome_rounded, size: 18),
-              label: Text(busy ? 'Writing the report…' : 'Refresh report'),
-            ),
-          ),
+          Icon(icon, size: 17, color: scheme.onSurfaceVariant),
           Gap.m,
-          Row(
-            children: [
-              SourceBadge(generatedBy),
-              Gap.s,
-              Expanded(
-                child: Text(
-                  'No marks, no rankings — growth and wellbeing only.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
+          Expanded(
+            child: Text(
+              text,
+              style: t.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.5,
               ),
-            ],
+            ),
           ),
         ],
       ),
